@@ -14,10 +14,10 @@
 package me.ahoo.cosid.accessor;
 
 /**
- * Fills the {@link CosId} field of an entity when it is not set yet ({@code <= 0} or empty); {@code long}/{@code Long},
- * {@code int}/{@code Integer} (range checked) and {@code String} fields: the generator's text, as {@code text(name)}
- * gives it (its codec, the 80-bit or periodic text, the canonical UUIDv7 form)
- * (07-runtime-and-spring.md §3).
+ * Fills the {@link CosId} field of an entity when it is not set yet ({@code <= 0}, empty or {@code null});
+ * {@code long}/{@code Long}, {@code int}/{@code Integer} (range checked), {@code String} fields (the generator's text,
+ * as {@code text(name)} gives it: its codec, the 80-bit or periodic text, the canonical UUIDv7 form) and
+ * {@code java.util.UUID} fields (from a {@code uuidv7} generator) (07-runtime-and-spring.md §3).
  */
 @FunctionalInterface
 public interface IdFiller {

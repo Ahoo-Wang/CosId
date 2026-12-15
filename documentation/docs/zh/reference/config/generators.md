@@ -15,7 +15,7 @@ YAML 写作 `cosid.generators."[eshop-ordering.order]"`，properties 写作 `cos
 |---|---|---|
 | `strategy` | | `snowflake`、`cosid80`、`segment`、`periodic-segment`、`custom` 或 `uuidv7` |
 | `disabled` | `false` | 已声明但不创建；其 Bean 抛出 `GeneratorDisabledException`（D24） |
-| `codec` | `[]`（十进制） | 编解码器列表，按顺序应用（见下文） |
+| `codec` | `[]`（`snowflake`、`segment`、`custom` 默认为十进制；`cosid80` 默认为 `radix: 62`；`periodic-segment` 默认为 `date-prefix`（`-`）；`uuidv7` 拒绝配置 `codec`） | 编解码器列表，按顺序应用（见下文） |
 
 写在不适用策略上的键（例如 `segment` 上的 `period`、`snowflake` 上的 `store`）不起作用：会被忽略，并在日志中以 WARN 列出。
 （`cosid80` 与 `uuidv7` 会对这类键报错。）
@@ -84,7 +84,7 @@ cosid:
   （计数器用尽时借用下一毫秒），以及时钟回拨（沿用上次的时间戳，直到时钟追上）。不同实例或进程的 id 只按毫秒有序。
 - **不是秘密**：随机数取自 `ThreadLocalRandom`，时间戳明文可见。不要把 id 用作令牌或访问凭据。
 
-运行时以 `runtime.text("order")`（以及 `@CosId` 的 `String` 字段）提供文本，以 `runtime.get("order", UuidV7Generator.class)` 提供生成器
+运行时以 `runtime.text("order")`（以及 `@CosId` 的 `String` 或 `java.util.UUID` 字段）提供文本与 UUID，以 `runtime.get("order", UuidV7Generator.class)` 提供生成器
 （`UUID generateUuid()`、`String generate()`）；Bean `order` 就是这个生成器。它不发 `long` id：`generator("order")` 和
 `stringGenerator("order")` 会失败，与 `cosid80` 相同。
 

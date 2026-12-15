@@ -21,6 +21,8 @@ import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.api.StatefulConnection;
 import io.lettuce.core.api.StatefulRedisConnection;
+import io.lettuce.core.cluster.ClusterClientOptions;
+import io.lettuce.core.cluster.ClusterTopologyRefreshOptions;
 import io.lettuce.core.cluster.RedisClusterClient;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.codec.StringCodec;
@@ -115,6 +117,13 @@ public final class RedisStoreProvider implements StoreProvider {
         RedisURI redisUri = RedisURI.create(uri.toString());
         if (Boolean.parseBoolean(String.valueOf(options.getOrDefault("cluster", "false")))) {
             RedisClusterClient own = RedisClusterClient.create(redisUri);
+            ClusterTopologyRefreshOptions topologyRefresh = ClusterTopologyRefreshOptions.builder()
+                .enablePeriodicRefresh()
+                .enableAllAdaptiveRefreshTriggers()
+                .build();
+            own.setOptions(ClusterClientOptions.builder()
+                .topologyRefreshOptions(topologyRefresh)
+                .build());
             return cluster(own, config, wait, sweepBatch, own::shutdown);
         }
         RedisClient own = RedisClient.create(redisUri);
@@ -145,12 +154,24 @@ public final class RedisStoreProvider implements StoreProvider {
         try {
             int replicas = resolved(config, wait, () -> connectedReplicas.applyAsInt(connection));
             return new RedisStore(scripts.apply(connection, replicas), sweepBatch, () -> {
-                connection.close();
-                shutdown.run();
+                try {
+                    connection.close();
+                } finally {
+                    shutdown.run();
+                }
             });
         } catch (RuntimeException e) {
-            connection.close();
-            shutdown.run();
+            try {
+                connection.close();
+            } catch (RuntimeException close) {
+                e.addSuppressed(close);
+            } finally {
+                try {
+                    shutdown.run();
+                } catch (RuntimeException close) {
+                    e.addSuppressed(close);
+                }
+            }
             throw e;
         }
     }

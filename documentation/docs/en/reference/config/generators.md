@@ -18,7 +18,7 @@ not checked for unknown keys): a dotted name comes from a configuration file or 
 |---|---|---|
 | `strategy` | | `snowflake`, `cosid80`, `segment`, `periodic-segment`, `custom` or `uuidv7` |
 | `disabled` | `false` | declared but not created; its bean throws `GeneratorDisabledException` (D24) |
-| `codec` | `[]` (decimal) | the codec list, applied in order (below) |
+| `codec` | `[]` (decimal for `snowflake`, `segment`, `custom`; `radix: 62` for `cosid80`; `date-prefix` (`-`) for `periodic-segment`; rejected on `uuidv7`) | the codec list, applied in order (below) |
 
 A key of another strategy, such as `period` on a `segment` or `store` on a `snowflake`, does not apply: it is ignored,
 with a warning in the log that names it. (`cosid80` and `uuidv7` refuse such keys.)
@@ -100,7 +100,7 @@ told from their default and are ignored.
 - **Not a secret**: the random bits come from `ThreadLocalRandom` and the timestamp is in the clear. Never use an id as a
   token or to guard a resource.
 
-The runtime hands out its text with `runtime.text("order")` (and `@CosId` `String` fields) and the generator with
+The runtime hands out its text with `runtime.text("order")` (and `@CosId` `String` or `java.util.UUID` fields) and the generator with
 `runtime.get("order", UuidV7Generator.class)` (`UUID generateUuid()`, `String generate()`); the bean `order` is that
 generator. It issues no `long` ids: `generator("order")` and `stringGenerator("order")` fail, as for `cosid80`.
 

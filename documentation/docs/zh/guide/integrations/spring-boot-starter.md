@@ -53,7 +53,8 @@ cosid:
       store: db
       disabled: true          # 已声明但不创建:其 Bean 抛出 GeneratorDisabledException
   metrics:
-    generated: false
+    generated:
+      enabled: false
 ```
 
 全部属性与默认值见[配置参考](../../reference/config/basic.md)。

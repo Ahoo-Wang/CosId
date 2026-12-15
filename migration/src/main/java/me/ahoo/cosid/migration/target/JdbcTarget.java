@@ -90,7 +90,7 @@ public final class JdbcTarget implements TargetAdmin {
 
     @Override
     public long now() {
-        return query("now", "select " + dialect.nowMillis(), statement -> {
+        return query("now", dialect.selectNowMillis(), statement -> {
             try (ResultSet rs = statement.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
@@ -224,8 +224,8 @@ public final class JdbcTarget implements TargetAdmin {
         if (meta.isEmpty()) {
             if (slotOffset != 0 && !hasSlotOffset()) {
                 throw new IllegalStateException("Namespace " + namespace + " needs slot offset " + slotOffset + ", but " + tables.namespace()
-                    + " has no slot_offset column (a table of 5.0.0-alpha.1): add it with [alter table " + tables.namespace()
-                    + " add slot_offset integer not null default 0], or run with initSchema");
+                    + " has no slot_offset column (a table of 5.0.0-alpha.1): add it with ["
+                    + dialect.addColumn(tables.namespace(), "slot_offset", "integer not null default 0") + "], or run with initSchema");
             }
             // Offset 0 leaves the column to its default, as 5.0.0-alpha.1 wrote it.
             String sql = slotOffset == 0 ? "insert into " + tables.namespace() + " (namespace, slot_limit, tolerance_ms) values (?, ?, ?)"

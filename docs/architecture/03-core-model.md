@@ -131,6 +131,21 @@ loop:
 - 换绑后序列器随新绑定一起重置,ID 中的槽位总是取自同一个绑定。
 - `close()`:在锁内换上终止 `Bound`,并把被替换的状态 `getAndSet` 为 `CLOSED`,由此得到精确的 `lastIssued`。之后的尝试读到终止 `Bound` 并抛出 `IllegalStateException`。
 
+### 4.2 UUIDv7 生成器(D46)
+
+```java
+public final class UuidV7Generator implements Supplier<String> {
+    public UuidV7Generator(String name, TimeSource time);
+    public String name();
+    public UUID generateUuid();          // RFC 9562 §5.7 版本 7,variant 2;单实例内严格递增
+    public String generate();            // 36 字符规范小写文本
+}
+```
+
+- 位布局遵循 RFC 9562 §5.7 与 §6.2 方法 1:48 位 Unix 毫秒时间戳 + 版本 `7` + 16 位单调计数器(`rand_a` 12 位 + `rand_b` 高 4 位) + variant `10` + 58 位随机数(`ThreadLocalRandom`)。
+- 每个新毫秒计数器从 `< 2^15` 的随机值开始,单实例每毫秒至少发出 32,768 个不超前于时钟的 ID;单个 `AtomicLong` 打包 `(millis << 16) | counter`,持续超速或时钟回拨时平滑借用下一毫秒。时间戳超过 48 位时抛 `TimeOverflowException`。
+- 跨实例唯一依赖随机起点与 58 位随机数,无需 machine、命名空间或租约;运行时以 `GeneratorSpec.UuidV7`(`strategy: uuidv7`)装配,通过 `runtime.text(name)`、`runtime.get(name, UuidV7Generator.class)` 及 `@CosId` `String`/`UUID` 字段提供。
+
 ## 5. 工具与小众能力(D21:特性不回退)
 
 ```java
@@ -151,7 +166,7 @@ public final class IdGenerators {
 ## 6. 公开 API 清单与演进规则
 
 本章范围内的核心类型:`IdGenerator`、`IntIdGenerator`、`StringIdGenerator`、`IdGenerators`、`IdCodec`、`Radix`、`Friendly`、`DatePrefix`、`PartsCodec`、
-`Layout`、`IdParts`、`TimeSource`、`TimeBasedGenerator`、`ClockRegressionPolicy`、`GroupedId`(4.x 同一范围约 60 个);core 导出的全部类型见 02 §4。
+`Layout`、`IdParts`、`TimeSource`、`TimeBasedGenerator`、`UuidV7Generator`、`ClockRegressionPolicy`、`GroupedId`(4.x 同一范围约 60 个);core 导出的全部类型见 02 §4。
 
 **值类型的演进(D39,R1-core-01,详见 [api-freeze.md](api-freeze.md) §4)**:
 

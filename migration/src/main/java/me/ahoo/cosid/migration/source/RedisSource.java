@@ -16,6 +16,7 @@ package me.ahoo.cosid.migration.source;
 import me.ahoo.cosid.migration.RedisConnection;
 import me.ahoo.cosid.migration.StoreLocation;
 
+import io.lettuce.core.api.sync.RedisCommands;
 import io.lettuce.core.cluster.api.sync.RedisClusterCommands;
 
 import java.util.ArrayList;
@@ -122,14 +123,14 @@ public final class RedisSource implements SourceReader {
     public long seal(String namespace, String name, long increment) {
         String key = segmentKey(namespace, name);
         // On the connection WAIT then counts (R2-mig-03).
-        RedisClusterCommands<String, String> commands = redis.commandsFor(key);
+        RedisCommands<String, String> commands = redis.commandsFor(key);
         String value = commands.get(key);
         if (value == null) {
             throw new IllegalStateException("Segment [" + key + "] does not exist");
         }
         SourceReader.sealed(key, Long.parseLong(value), increment);
         long sealed = commands.incrby(key, increment);
-        redis.replicated(key);
+        redis.replicated(commands, key);
         return sealed;
     }
 

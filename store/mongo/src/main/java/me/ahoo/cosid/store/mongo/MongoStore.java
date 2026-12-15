@@ -54,7 +54,7 @@ public final class MongoStore implements Store {
      * A store on a database whose client the caller owns and closes.
      *
      * @param database the database
-     * @param timeout  the operation timeout ({@code timeoutMS}); zero means none
+     * @param timeout  the operation timeout ({@code timeoutMS}); positive
      */
     public MongoStore(MongoDatabase database, Duration timeout) {
         this(database, timeout, WriteConcern.MAJORITY);
@@ -64,7 +64,7 @@ public final class MongoStore implements Store {
      * A store on a database whose client the caller owns and closes, writing with the given concern.
      *
      * @param database     the database
-     * @param timeout      the operation timeout ({@code timeoutMS}); zero means none
+     * @param timeout      the operation timeout ({@code timeoutMS}); positive
      * @param writeConcern the write concern, acknowledged; anything weaker than {@code majority} can lose acknowledged
      *                     writes on a failover and so hand out duplicate ids
      */

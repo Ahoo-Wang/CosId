@@ -75,19 +75,20 @@ public final class ZookeeperStoreProvider implements StoreProvider {
             return new ZookeeperStore(curator, config.timeout());
         }
         Map<String, Object> options = config.options();
-        Duration baseSleep = duration(options, "retry.baseSleepTime", Duration.ofMillis(100));
-        Duration maxSleep = duration(options, "retry.maxSleep", Duration.ofMillis(500));
+        Duration wait = positiveDuration(options, "blockUntilConnectedWait", Duration.ofSeconds(10));
+        int waitMs = millisInt("blockUntilConnectedWait", wait);
         CuratorFramework client = CuratorFrameworkFactory.builder()
             .connectString(string(options, "connectString", "localhost:2181"))
-            .sessionTimeoutMs(Math.toIntExact(duration(options, "sessionTimeout", Duration.ofSeconds(60)).toMillis()))
-            .connectionTimeoutMs(Math.toIntExact(duration(options, "connectionTimeout", Duration.ofSeconds(15)).toMillis()))
-            .retryPolicy(new ExponentialBackoffRetry(Math.toIntExact(baseSleep.toMillis()), integer(options, "retry.maxRetries", 5),
-                Math.toIntExact(maxSleep.toMillis())))
+            .sessionTimeoutMs(millisInt("sessionTimeout", positiveDuration(options, "sessionTimeout", Duration.ofSeconds(60))))
+            .connectionTimeoutMs(millisInt("connectionTimeout", positiveDuration(options, "connectionTimeout", Duration.ofSeconds(15))))
+            .retryPolicy(new ExponentialBackoffRetry(
+                millisInt("retry.baseSleepTime", nonNegativeDuration(options, "retry.baseSleepTime", Duration.ofMillis(100))),
+                nonNegativeInteger(options, "retry.maxRetries", 5),
+                millisInt("retry.maxSleep", nonNegativeDuration(options, "retry.maxSleep", Duration.ofMillis(500)))))
             .build();
-        Duration wait = duration(options, "blockUntilConnectedWait", Duration.ofSeconds(10));
         try {
             client.start();
-            if (!client.blockUntilConnected(Math.toIntExact(wait.toMillis()), TimeUnit.MILLISECONDS)) {
+            if (!client.blockUntilConnected(waitMs, TimeUnit.MILLISECONDS)) {
                 throw new CosIdException("Store [" + config.name() + "]: no connection to ZooKeeper within " + wait);
             }
         } catch (InterruptedException e) {
@@ -99,6 +100,42 @@ public final class ZookeeperStoreProvider implements StoreProvider {
             throw e;
         }
         return new ZookeeperStore(client, config.timeout(), true);
+    }
+
+    private static Duration positiveDuration(Map<String, Object> options, String name, Duration defaultValue) {
+        Duration value = duration(options, name, defaultValue);
+        if (value.isNegative() || value.isZero()) {
+            throw new IllegalArgumentException("Option " + name + " must be positive: " + value);
+        }
+        return value;
+    }
+
+    private static Duration nonNegativeDuration(Map<String, Object> options, String name, Duration defaultValue) {
+        Duration value = duration(options, name, defaultValue);
+        if (value.isNegative()) {
+            throw new IllegalArgumentException("Option " + name + " must not be negative: " + value);
+        }
+        return value;
+    }
+
+    private static int nonNegativeInteger(Map<String, Object> options, String name, int defaultValue) {
+        int value = integer(options, name, defaultValue);
+        if (value < 0) {
+            throw new IllegalArgumentException("Option " + name + " must not be negative: " + value);
+        }
+        return value;
+    }
+
+    private static int millisInt(String name, Duration value) {
+        try {
+            long millis = value.toMillis();
+            if (millis == 0 && !value.isZero()) {
+                millis = 1L;
+            }
+            return Math.toIntExact(millis);
+        } catch (ArithmeticException e) {
+            throw new IllegalArgumentException("Option " + name + " is out of range: " + value, e);
+        }
     }
 
     private static String string(Map<String, Object> options, String name, String defaultValue) {

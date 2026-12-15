@@ -614,4 +614,11 @@ class TimeBasedGeneratorTest {
         time.set(second + 1000);
         assertThat(tinySeconds.unpack(done(next)), is(new IdParts(1_000_001, 5, 0)));
     }
+
+    @Test
+    void rejectsLayoutWhoseTimeAndSequenceExceedLongBits() {
+        Layout tooWide = new Layout(Instant.EPOCH, ChronoUnit.MILLIS, 44, 12, 24, 0);
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, () -> generator(tooWide));
+        assertThat(error.getMessage(), containsString("timeBits + seqBits"));
+    }
 }

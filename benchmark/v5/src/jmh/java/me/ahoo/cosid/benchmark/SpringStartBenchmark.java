@@ -63,7 +63,8 @@ public class SpringStartBenchmark {
     @ImportAutoConfiguration({
         me.ahoo.cosid.spring.autoconfigure.CosIdAutoConfiguration.class,
         me.ahoo.cosid.spring.autoconfigure.CosIdMetricsConfiguration.class,
-        me.ahoo.cosid.spring.autoconfigure.CosIdActuatorConfiguration.class
+        me.ahoo.cosid.spring.autoconfigure.CosIdActuatorConfiguration.class,
+        me.ahoo.cosid.spring.autoconfigure.CosIdIntegrationsConfiguration.class
     })
     public static class App {
     }

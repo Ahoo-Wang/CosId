@@ -4,6 +4,11 @@
 primary target; CI runs the TCK on both. 3.7.2 and 3.6.4 passed the TCK once (not a support commitment). 3.5 and older
 are expected to fail, because acquire reads slots with a read-only `multi`.
 
+**No Netty.** The module excludes every `io.netty` artifact that `org.apache.zookeeper:zookeeper` brings: the ZooKeeper
+client uses `ClientCnxnSocketNIO` by default, and ZooKeeper's Netty 4.1 artifacts conflicted with Lettuce 7 (Netty 4.2)
+when `cosid-store-redis` and `cosid-store-zookeeper` share a classpath on Linux. Do not set
+`zookeeper.clientCnxnSocket` to `ClientCnxnSocketNetty` unless you add a matching Netty yourself.
+
 ## Configuration
 
 ```yaml
@@ -32,7 +37,7 @@ from the options and closes it:
 | Node | Data |
 |---|---|
 | `/cosid/range/{key}` | the next value as decimal text, `:sealed` appended once sealed; never deleted, and it **must not be deleted while any store uses the key** (`purge` of the migration tool runs only with every instance stopped): a store compare-and-sets on the version it last wrote, and a node recreated to that version is detected by its `czxid` and refused, but the write itself cannot be taken back |
-| `/cosid/slot/{ns}` | the namespace's `limit` and `tolerance` |
+| `/cosid/slot/{ns}` | the namespace's `limit`, `tolerance` and `slotOffset` |
 | `/cosid/slot/{ns}/{slot}` | the slot as `name=value` lines: owner key, incarnation, last owner key, **fence**, ttl, tolerance, floor, expiry and ceiling lower bounds, next floor |
 | `/cosid/slot/{ns}/.clock` | written by each acquire; its `mtime` is the `now` of the expiry check |
 | `/cosid/owner/{ns}/{ownerKey}` | the slots last owned by the key, written in the same `multi` as each acquire |

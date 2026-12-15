@@ -139,6 +139,9 @@ public class IntervalTimeline implements Sharding<LocalDateTime> {
     @Override
     public Collection<String> sharding(ShardingRange<LocalDateTime> shardingValue) {
 
+        if (shardingValue.isEmpty()) {
+            return ExactCollection.empty();
+        }
         if (!effectiveInterval.isConnected(shardingValue)) {
             return ExactCollection.empty();
         }

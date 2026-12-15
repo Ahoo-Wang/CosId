@@ -227,18 +227,22 @@ public final class LeaseKeeper implements SlotHandle, AutoCloseable {
             close(Long.MIN_VALUE);
             throw e;
         }
+        boolean published = false;
         lock.lock();
         try {
-            if (state != State.STARTING) {
-                releaseQuietly(acquired.lease(), acquired.lease().floor());
-                throw new IllegalStateException("LeaseKeeper of namespace [" + namespace + "] was closed while starting");
+            if (state == State.STARTING) {
+                publishLocked(acquired);
+                nextDueNanos = ticker.nanoTime() + renewIntervalNanos;
+                state = State.RUNNING;
+                starter = Thread.currentThread();
+                published = true;
             }
-            publishLocked(acquired);
-            nextDueNanos = ticker.nanoTime() + renewIntervalNanos;
-            state = State.RUNNING;
-            starter = Thread.currentThread();
         } finally {
             lock.unlock();
+        }
+        if (!published) {
+            releaseQuietly(acquired.lease(), acquired.lease().floor());
+            throw new IllegalStateException("LeaseKeeper of namespace [" + namespace + "] was closed while starting");
         }
         announce(acquired);
         try {
@@ -637,6 +641,10 @@ public final class LeaseKeeper implements SlotHandle, AutoCloseable {
         } catch (RuntimeException e) {
             log.warn("A listener failed on a lease event of namespace [{}]", namespace, e);
         }
+    }
+
+    boolean lockHeldByCurrentThread() {
+        return lock.isHeldByCurrentThread();
     }
 
     private enum State {

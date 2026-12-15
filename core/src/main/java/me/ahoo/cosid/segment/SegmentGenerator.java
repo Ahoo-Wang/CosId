@@ -455,6 +455,8 @@ public final class SegmentGenerator implements IdGenerator, AutoCloseable {
                 if (error == null && rangeStart <= highWater) {
                     error = new IllegalStateException("Range store returned [" + rangeStart + ", " + rangeEnd
                         + ") for key [" + key + "], overlapping the ranges before it, which end at " + highWater);
+                } else if (error == null && rangeStart >= RangeCursor.cap(rangeEnd)) {
+                    error = new RangeExhaustedException(key);
                 }
                 long now = error != null ? time.currentMillis() : nowLocked();
                 if (error == null) {

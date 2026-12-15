@@ -54,6 +54,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -444,8 +445,11 @@ class LeaseKeeperTest {
     }
 
     @Test
-    void closingWhileStartingStopsTheStart() {
+    void closingWhileStartingStopsTheStart() throws InterruptedException {
         AtomicReference<LeaseKeeper> self = new AtomicReference<>();
+        AtomicBoolean heldLockDuringRelease = new AtomicBoolean(true);
+        CountDownLatch releaseEntered = new CountDownLatch(1);
+        CountDownLatch releaseGate = new CountDownLatch(1);
         SlotLeaseStore closingOnAcquire = new SlotLeaseStore() {
             @Override
             public AcquireResult acquire(String namespace, Owner owner, int limit, Duration ttl, Duration tolerance, int slotOffset, OptionalInt preferredSlot) {
@@ -461,12 +465,39 @@ class LeaseKeeperTest {
 
             @Override
             public boolean release(SlotLease lease, long lastIssued) {
+                heldLockDuringRelease.set(self.get().lockHeldByCurrentThread());
+                releaseEntered.countDown();
+                try {
+                    if (!releaseGate.await(30, TimeUnit.SECONDS)) {
+                        throw new IllegalStateException("release gate never opened");
+                    }
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new CosIdException("interrupted", e);
+                }
                 return store.release(lease, lastIssued);
             }
         };
         LeaseKeeper acquiring = keeper(closingOnAcquire, owner("host-a"), 1, TTL, tasks::add, clock);
         self.set(acquiring);
-        assertThrows(IllegalStateException.class, acquiring::start);
+        AtomicReference<Throwable> startError = new AtomicReference<>();
+        Thread starter = Thread.ofPlatform().start(() -> {
+            try {
+                acquiring.start();
+            } catch (Throwable e) {
+                startError.set(e);
+            }
+        });
+        assertThat("release is in flight", releaseEntered.await(30, TimeUnit.SECONDS), is(true));
+        assertThat("release must not hold lock", heldLockDuringRelease.get(), is(false));
+        assertTimeoutPreemptively(Duration.ofSeconds(5), () -> {
+            acquiring.close();
+            assertThat(acquiring.runDue(), is(-1L));
+        }, "concurrent close/runDue must not block while start() releases");
+        releaseGate.countDown();
+        starter.join(TimeUnit.SECONDS.toMillis(30));
+        assertThat(starter.isAlive(), is(false));
+        assertThat(startError.get(), instanceOf(IllegalStateException.class));
         assertThat("the slot acquired meanwhile is released", listener.events, hasItem("released:0"));
 
         hold("host-x", 1, TTL, OptionalInt.empty());

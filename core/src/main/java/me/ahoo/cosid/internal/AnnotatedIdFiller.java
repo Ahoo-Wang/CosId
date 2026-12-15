@@ -18,6 +18,7 @@ import me.ahoo.cosid.IdGenerator;
 import me.ahoo.cosid.IntIdGenerator;
 import me.ahoo.cosid.accessor.CosId;
 import me.ahoo.cosid.accessor.IdFiller;
+import me.ahoo.cosid.time.UuidV7Generator;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -31,7 +32,9 @@ import java.lang.reflect.TypeVariable;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
@@ -104,7 +107,7 @@ public final class AnnotatedIdFiller implements IdFiller {
         }
     }
 
-    /** {@code Long}, {@code Integer} and {@code String} fields. */
+    /** {@code Long}, {@code Integer}, {@code String} and {@code UUID} fields. */
     private record ObjectAccessor(MethodHandle getter, MethodHandle setter, Supplier<Object> next) implements Accessor {
         @Override
         public void fill(Object entity) throws Throwable {
@@ -197,9 +200,18 @@ public final class AnnotatedIdFiller implements IdFiller {
         } else if (idType == String.class) {
             Supplier<String> text = entry.text();
             next = text::get;
+        } else if (idType == UUID.class) {
+            UuidV7Generator uuids;
+            try {
+                uuids = entry.as(UuidV7Generator.class);
+            } catch (NoSuchElementException e) {
+                throw new IllegalStateException("@CosId field " + describe(field) + " is a " + UUID.class.getName()
+                    + ", which requires a uuidv7 generator, not [" + entry.name() + "] (" + entry.strategy() + ")", e);
+            }
+            next = uuids::generateUuid;
         } else {
             throw new IllegalStateException("@CosId field " + describe(field) + " is a " + idType.getName()
-                + ": only long, Long, int, Integer and String are supported");
+                + ": only long, Long, int, Integer, String and UUID are supported");
         }
         return new ObjectAccessor(getter(type, field, idType, OBJECT_GETTER), setter(type, field, idType, OBJECT_SETTER), next);
     }

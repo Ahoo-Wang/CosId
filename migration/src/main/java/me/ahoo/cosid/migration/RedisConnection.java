@@ -24,6 +24,7 @@ import io.lettuce.core.cluster.RedisClusterClient;
 import io.lettuce.core.cluster.SlotHash;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.cluster.api.sync.RedisClusterCommands;
+import io.lettuce.core.cluster.models.partitions.RedisClusterNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -68,8 +69,7 @@ public final class RedisConnection implements AutoCloseable {
             try {
                 StatefulRedisClusterConnection<String, String> connection = client.connect();
                 // A cluster write goes over the connection to the primary of the key's slot, which WAIT must use too.
-                return new RedisConnection(client::shutdown, connection, connection.sync(), true,
-                    key -> connection.getConnection(connection.getPartitions().getPartitionBySlot(SlotHash.getSlot(key)).getNodeId()).sync());
+                return new RedisConnection(client::shutdown, connection, connection.sync(), true, key -> clusterNode(connection, key));
             } catch (RuntimeException e) {
                 client.shutdown();
                 throw e;
@@ -84,6 +84,15 @@ public final class RedisConnection implements AutoCloseable {
             client.shutdown();
             throw e;
         }
+    }
+
+    /** Resolves the primary node connection for {@code key} in a Redis Cluster. */
+    static RedisCommands<String, String> clusterNode(StatefulRedisClusterConnection<String, String> connection, String key) {
+        RedisClusterNode node = connection.getPartitions().getPartitionBySlot(SlotHash.getSlot(key));
+        if (node == null) {
+            throw new IllegalStateException("No Redis Cluster node serves the key " + key);
+        }
+        return connection.getConnection(node.getNodeId()).sync();
     }
 
     /**
@@ -103,7 +112,7 @@ public final class RedisConnection implements AutoCloseable {
      * @param key the key to write
      * @return the commands
      */
-    public RedisClusterCommands<String, String> commandsFor(String key) {
+    public RedisCommands<String, String> commandsFor(String key) {
         return nodeOf.apply(key);
     }
 
@@ -125,7 +134,19 @@ public final class RedisConnection implements AutoCloseable {
      * @throws IllegalStateException if the node has a replica and none acknowledged within {@link #WAIT_TIMEOUT}
      */
     public void replicated(String key) {
-        RedisCommands<String, String> node = nodeOf.apply(key);
+        replicated(commandsFor(key), key);
+    }
+
+    /**
+     * Waits until a replica holds the writes sent on {@code node} ({@code WAIT 1}), guaranteeing the write and its
+     * {@code WAIT} execute on the exact same node connection even if cluster partitions refresh in between. Nothing to
+     * wait for when the node has no replica.
+     *
+     * @param node the node connection that ran the write
+     * @param key  the key just written, for diagnostics
+     * @throws IllegalStateException if the node has a replica and none acknowledged within {@link #WAIT_TIMEOUT}
+     */
+    public void replicated(RedisCommands<String, String> node, String key) {
         if (connectedReplicas(node.info("replication")) == 0) {
             return;
         }

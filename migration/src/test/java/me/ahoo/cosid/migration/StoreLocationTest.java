@@ -50,7 +50,8 @@ class StoreLocationTest {
 
     @Test
     void passwordsStayOutOfThePlan() {
-        StoreLocation location = StoreLocation.parse("jdbc:h2:mem:x", Map.of("user", "sa", "password", "secret"));
+        StoreLocation location = StoreLocation.parse("jdbc:h2:mem:x", Map.of("user", "sa", "password", "secret", "pwd", "secret2",
+            "keyPassphrase", "phrase", "authToken", "tok"));
         assertThat(location.redacted().options(), is(Map.of("user", "sa")));
         assertThat(location.withOptions(Map.of("user", "root")).option("user"), is("root"));
         assertThat(location.withOptions(Map.of()), is(location));

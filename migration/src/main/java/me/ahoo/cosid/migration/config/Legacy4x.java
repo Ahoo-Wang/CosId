@@ -246,6 +246,16 @@ public final class Legacy4x {
     }
 
     /**
+     * The 5.0 generator name of the 4.x {@code CosIdGenerator}: {@code cosid}, or {@code cosid80} when a snowflake or
+     * segment generator already takes {@code cosid}.
+     *
+     * @return {@code cosid} or {@code cosid80}
+     */
+    public String cosidGeneratorName() {
+        return snowflakes().containsKey("cosid") || segments().containsKey("cosid") ? "cosid80" : "cosid";
+    }
+
+    /**
      * Every time-based layout: 5.0 generator name to the 4.x layout.
      *
      * @return the layouts
@@ -254,7 +264,7 @@ public final class Legacy4x {
         Map<String, Layout> layouts = new LinkedHashMap<>();
         snowflakes().forEach((name, prefix) -> layouts.put(name, snowflakeLayout(prefix)));
         if (cosidEnabled()) {
-            layouts.put("cosid", cosidLayout());
+            layouts.put(cosidGeneratorName(), cosidLayout());
         }
         return layouts;
     }

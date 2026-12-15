@@ -43,8 +43,8 @@ timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allo
    ```
    It watches the 4.x store for `--observe` (2 minutes) and aborts if anything moved: a 4.x instance still runs. It then
    seals each 4.x segment (`+ 2^40`), raises the 5.0 keys, and prepares the slots with `next_floor = W`. If it stops half
-   way (a crash, a timeout), run it again: a segment already at `planned + seal gap` counts as sealed, and the target only
-   ever rises.
+   way (a crash, a timeout), run it again: each seal is recorded in a sibling `.seals.json` checkpoint so the rerun skips
+   only segments it already sealed, and the target only ever rises.
 4. **Verify**: `java -jar cosid-migration.jar verify --plan plan.json --result apply-result.json` (exit code 1 on a
    problem). It reads both stores again and checks M1–M3, and that no 4.x segment or machine record moved after the
    migration; it stays valid after 5.0 started.

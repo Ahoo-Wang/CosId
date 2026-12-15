@@ -131,6 +131,10 @@ public final class TimeSequencer {
         if (nodeOffset < 0) {
             throw new IllegalArgumentException("nodeOffset must not be negative: " + nodeOffset);
         }
+        if (layout.timeBits() + layout.seqBits() > Layout.LONG_BITS) {
+            throw new IllegalArgumentException("layout timeBits + seqBits must be at most " + Layout.LONG_BITS
+                + ": " + layout.timeBits() + " + " + layout.seqBits());
+        }
         this.name = name;
         this.layout = layout;
         this.slot = slot;
@@ -144,7 +148,7 @@ public final class TimeSequencer {
         this.seqResetThreshold = layout.seqResetThreshold();
         this.timeShift = layout.nodeBits() + seqBits;
         // The state keeps the time above the sequence in a non-negative long.
-        this.maxTime = Math.min(~(-1L << layout.timeBits()), Long.MAX_VALUE >>> seqBits);
+        this.maxTime = ~(-1L << layout.timeBits());
         this.maxNode = ~(-1 << layout.nodeBits());
         this.borrowUpToMillis = saturatedMillis(regression.borrowUpTo());
         this.waitUpToMillis = saturatedMillis(regression.waitUpTo());
@@ -244,11 +248,15 @@ public final class TimeSequencer {
             if (first) {
                 listener.onWindowExceeded(name);
             }
-            if (waitStarted == 0 ? waitUpToNanos == 0 : System.nanoTime() - waitStarted >= waitUpToNanos) {
+            if (waitUpToNanos == 0) {
+                throw new SlotWindowExceededException(name, millis, detail);
+            }
+            long started = waitStarted == 0 ? System.nanoTime() | 1 : waitStarted;
+            if (waitStarted != 0 && System.nanoTime() - started >= waitUpToNanos) {
                 throw new SlotWindowExceededException(name, millis, detail);
             }
             pause(MAX_PARK_MILLIS);
-            return waitStarted == 0 ? System.nanoTime() | 1 : waitStarted;
+            return started;
         }
         pause(millis);
         return waitStarted;
@@ -269,8 +277,8 @@ public final class TimeSequencer {
      * @return milliseconds since the Unix epoch, 0 when none was issued; exact once {@link #close()} returned
      */
     public long lastIssuedMillis() {
-        long last = retiredTime.get();
         long state = bound.get().state.get();
+        long last = retiredTime.get();
         if (state >= 0) {
             last = Math.max(last, state >>> seqBits);
         }
@@ -284,8 +292,8 @@ public final class TimeSequencer {
         synchronized (lock) {
             Bound current = bound.get();
             if (current != TERMINATED) {
-                bound.set(TERMINATED);
                 retire(current);
+                bound.set(TERMINATED);
             }
         }
     }
@@ -308,16 +316,17 @@ public final class TimeSequencer {
                 + layout.nodeBits() + " node bits of generator [" + name + "]");
         }
         Bound fresh = new Bound(binding, new AtomicLong(INITIAL));
-        bound.set(fresh);
         retire(current);
+        bound.set(fresh);
         return fresh;
     }
 
     private void retire(Bound retired) {
-        long state = retired.state.getAndSet(CLOSED);
+        long state = retired.state.get();
         if (state >= 0) {
             retiredTime.accumulateAndGet(state >>> seqBits, Math::max);
         }
+        retired.state.set(CLOSED);
     }
 
     /**

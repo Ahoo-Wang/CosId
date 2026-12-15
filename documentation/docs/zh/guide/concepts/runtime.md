@@ -82,6 +82,7 @@ machine：`machine(spec)` 是默认 machine；`machine(name, spec)` 增加一个
 ```java
 public interface StoreProvider {
     String type();                       // "jdbc"、"redis"、"mongo"、"zookeeper"、"remote" 或自定义
+    default Set<String> options() { return Set.of(); }   // 本 provider 读取的选项键；未知键会导致启动失败
     Store open(StoreConfig config);
 }
 public interface Store extends AutoCloseable {

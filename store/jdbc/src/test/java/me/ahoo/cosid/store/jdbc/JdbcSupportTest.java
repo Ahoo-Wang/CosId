@@ -14,6 +14,7 @@
 package me.ahoo.cosid.store.jdbc;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -260,5 +261,108 @@ class JdbcSupportTest {
         assertTrue(thrown.getMessage().startsWith("acquire in ns did not complete on h2 within"), thrown.getMessage());
         StoreTimeoutException renew = assertThrows(StoreTimeoutException.class, () -> bounded.checkDeadline(deadline, "renew", "ns", 7));
         assertTrue(renew.getMessage().startsWith("renew ns/7 did not complete on h2 within"), renew.getMessage());
+    }
+
+    @Test
+    void transactionRestoresIsolationOnSetAutoCommitFailureAndSuppressesCleanupErrors() {
+        AtomicInteger isolation = new AtomicInteger(Connection.TRANSACTION_SERIALIZABLE);
+        SQLException autoCommitFailure = new SQLException("cannot begin");
+        Connection failOnBegin = (Connection) java.lang.reflect.Proxy.newProxyInstance(JdbcSupportTest.class.getClassLoader(),
+            new Class<?>[] {Connection.class}, (proxy, method, args) -> switch (method.getName()) {
+                case "getTransactionIsolation" -> isolation.get();
+                case "setTransactionIsolation" -> {
+                    isolation.set((Integer) args[0]);
+                    yield null;
+                }
+                case "setAutoCommit" -> {
+                    throw autoCommitFailure;
+                }
+                case "rollback" -> throw new AssertionError("rollback must not run when setAutoCommit(false) failed");
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+        JdbcSession beginSession = new JdbcSession(failOnBegin, JdbcTables.DEFAULT, 5);
+        assertSame(autoCommitFailure, assertThrows(SQLException.class, () -> beginSession.transaction(() -> 1)));
+        assertEquals(Connection.TRANSACTION_SERIALIZABLE, isolation.get(), "isolation is restored when setAutoCommit(false) throws");
+
+        SQLException restoreAutoCommit = new SQLException("restore autoCommit failed");
+        SQLException restoreIsolation = new SQLException("restore isolation failed");
+        AtomicInteger restoredIsolationCalls = new AtomicInteger();
+        Connection failOnCleanup = (Connection) java.lang.reflect.Proxy.newProxyInstance(JdbcSupportTest.class.getClassLoader(),
+            new Class<?>[] {Connection.class}, (proxy, method, args) -> switch (method.getName()) {
+                case "getTransactionIsolation" -> Connection.TRANSACTION_SERIALIZABLE;
+                case "setTransactionIsolation" -> {
+                    int level = (Integer) args[0];
+                    if (level == Connection.TRANSACTION_SERIALIZABLE) {
+                        restoredIsolationCalls.incrementAndGet();
+                        throw restoreIsolation;
+                    }
+                    yield null;
+                }
+                case "setAutoCommit" -> {
+                    if ((Boolean) args[0]) {
+                        throw restoreAutoCommit;
+                    }
+                    yield null;
+                }
+                case "rollback" -> null;
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+        JdbcSession cleanupSession = new JdbcSession(failOnCleanup, JdbcTables.DEFAULT, 5);
+        IllegalStateException primary = new IllegalStateException("work failed");
+        IllegalStateException thrown = assertThrows(IllegalStateException.class, () -> cleanupSession.transaction(() -> {
+            throw primary;
+        }));
+        assertSame(primary, thrown);
+        assertEquals(1, restoredIsolationCalls.get(), "isolation restore still runs after setAutoCommit(true) throws");
+        assertEquals(2, thrown.getSuppressed().length);
+        assertSame(restoreAutoCommit, thrown.getSuppressed()[0]);
+        assertSame(restoreIsolation, thrown.getSuppressed()[1]);
+    }
+
+    @Test
+    void hasIndexUsesSchemaQualifierAndAddMissingIndexSetsQueryTimeout() throws SQLException {
+        DriverManagerDataSource dataSource = h2();
+        new JdbcStore(dataSource, JdbcDialects.H2, JdbcTables.DEFAULT, Duration.ofSeconds(5)).initSchema();
+        JdbcTables qualified = new JdbcTables("custom_schema.cosid_range", "custom_schema.cosid_slot", "custom_schema.cosid_namespace");
+        try (Connection connection = dataSource.getConnection(); java.sql.Statement statement = connection.createStatement()) {
+            statement.execute("create schema custom_schema");
+            for (String ddl : JdbcDialects.H2.schema(qualified)) {
+                if (ddl.contains(qualified.lastOwnerIndex()) && !ddl.contains("create table")) {
+                    continue;
+                }
+                statement.execute(ddl);
+            }
+            assertTrue(Jdbc.hasIndex(connection, JdbcTables.DEFAULT.slot(), JdbcStore.LAST_OWNER_INDEX_COLUMNS));
+            assertFalse(Jdbc.hasIndex(connection, qualified.slot(), JdbcStore.LAST_OWNER_INDEX_COLUMNS),
+                "qualified lookup checks custom_schema, not public");
+
+            AtomicInteger capturedTimeout = new AtomicInteger(-1);
+            Connection tracking = (Connection) java.lang.reflect.Proxy.newProxyInstance(JdbcSupportTest.class.getClassLoader(),
+                new Class<?>[] {Connection.class}, (proxy, method, args) -> {
+                    Object res;
+                    try {
+                        res = method.invoke(connection, args);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                    if ("createStatement".equals(method.getName()) && res instanceof java.sql.Statement stmt) {
+                        return java.lang.reflect.Proxy.newProxyInstance(JdbcSupportTest.class.getClassLoader(),
+                            new Class<?>[] {java.sql.Statement.class}, (sp, sm, sa) -> {
+                                if ("setQueryTimeout".equals(sm.getName())) {
+                                    capturedTimeout.set((Integer) sa[0]);
+                                }
+                                try {
+                                    return sm.invoke(stmt, sa);
+                                } catch (java.lang.reflect.InvocationTargetException e) {
+                                    throw e.getCause();
+                                }
+                            });
+                    }
+                    return res;
+                });
+            JdbcStore.addMissingIndex(tracking, JdbcDialects.H2, qualified, 7);
+            assertEquals(7, capturedTimeout.get());
+            assertTrue(Jdbc.hasIndex(connection, qualified.slot(), JdbcStore.LAST_OWNER_INDEX_COLUMNS));
+        }
     }
 }

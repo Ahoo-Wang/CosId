@@ -9,9 +9,9 @@
   MongoDB 6.0 on a replica set, ZooKeeper 3.8). Older versions are [measured, not supported](../backends/index.md#supported-versions-and-measured-compatibility).
 - [ ] **Create the schema** ahead of time (`schema-<dialect>.sql`). Keep `initSchema` for development.
 - [ ] **One namespace per application**, the same on every instance. Instances that share a namespace share its
-  slots and keys, and must use the same `bits` and `tolerance` (a mismatch is refused).
+  slots and keys, and must use the same `bits`, `tolerance` and `slot-offset` (a mismatch is refused).
 - [ ] **Size the machine bits**: at least the number of instances that can run at once, including a rolling update's
-  surge. `bits ≤ layout.nodeBits` (10 for `SNOWFLAKE_*`, 3 for `JS_SAFE_*`).
+  surge. `slot-offset + 2^bits ≤ 2^layout.nodeBits` (with default offset 0: `bits ≤ layout.nodeBits`, 10 for `SNOWFLAKE_*`, 3 for `JS_SAFE_*`).
 - [ ] **Static slots** (`machine.static`): the deployment must keep slots unique, and `state-file` must be on a
   persistent volume. Without it there is no protection against a clock set back across a restart.
 - [ ] **Store timeout ≤ `reserve-timeout`** of each segment (2s and 3s by default; start-up checks it).

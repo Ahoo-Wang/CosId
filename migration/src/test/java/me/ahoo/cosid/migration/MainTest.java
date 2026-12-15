@@ -65,6 +65,9 @@ class MainTest {
         assertThat(err(), containsString("failed"));
         assertThat(run("purge", "--to", "jdbc:h2:mem:x", "--namespace", "app", "--before", "2025"), is(1));
         assertThat(err(), containsString("--confirm-stopped"));
+        assertThat(run("plan", "--from", "jdbc:h2:mem:x", "--to", "jdbc:h2:mem:x", "--namespace", "app", "--tolerance", "-1s"), is(2));
+        assertThat(run("plan", "--from", "jdbc:h2:mem:x", "--to", "jdbc:h2:mem:x", "--namespace", "app", "--source-skew", "-1ms"), is(2));
+        assertThat(run("apply", "--plan", dir.resolve("missing.json").toString(), "--confirm-stopped", "--observe", "-1s"), is(2));
     }
 
     @Test

@@ -28,6 +28,8 @@ import me.ahoo.cosid.migration.target.TargetAdmin;
 import me.ahoo.cosid.migration.target.Targets;
 import me.ahoo.cosid.store.Store;
 
+import org.apache.curator.framework.CuratorFramework;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
@@ -123,6 +125,26 @@ class TargetAdminTest {
                 Duration.ofSeconds(30), Duration.ofSeconds(1), 0, OptionalInt.empty()));
             AcquireResult.Acquired acquired = (AcquireResult.Acquired) store5.slots().acquire(ns, new Owner("a", UUID.randomUUID()), 16,
                 Duration.ofSeconds(30), Duration.ofSeconds(1), 512, OptionalInt.empty());
+            assertThat(acquired.lease().floor(), greaterThanOrEqualTo(w));
+        }
+    }
+
+    @Test
+    void zookeeperEmptySlotNodeIsOverwrittenWithFullFreeSlot() throws Exception {
+        // MIG-03: an empty (byte[0]) ZooKeeper slot znode is treated as uninitialized and overwritten with Slot.free(w).
+        TestBackend.Store store = TestBackend.ZOOKEEPER.store();
+        String ns = namespace();
+        try (CuratorFramework client = Zookeeper.open(store.location())) {
+            client.create().creatingParentsIfNeeded().forPath("/cosid/slot/" + ns + "/2", new byte[0]);
+        }
+        try (TargetAdmin admin = Targets.open(store.location()); Store store5 = store.open5()) {
+            long w = admin.now() + 5_000;
+            NamespaceState prepared = admin.prepare(ns, 4, 1000, 0, w);
+            assertThat(prepared.slots(), is(4));
+            assertThat(prepared.minNextFloor(), greaterThanOrEqualTo(w));
+            AcquireResult.Acquired acquired = (AcquireResult.Acquired) store5.slots().acquire(ns, new Owner("a", UUID.randomUUID()), 4,
+                Duration.ofSeconds(30), Duration.ofSeconds(1), 0, OptionalInt.of(2));
+            assertThat(acquired.lease().slot(), is(2));
             assertThat(acquired.lease().floor(), greaterThanOrEqualTo(w));
         }
     }

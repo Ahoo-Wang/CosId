@@ -26,6 +26,7 @@ import me.ahoo.cosid.store.StoreKeys;
 import me.ahoo.cosid.time.Layout;
 
 import java.io.PrintStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -151,6 +152,12 @@ public final class Migration {
      *                                   keep, or a slot offset of a shared namespace that does not fit
      */
     public Plan plan(PlanOptions given) {
+        if (given.tolerance().isNegative()) {
+            throw new IllegalArgumentException("--tolerance must not be negative: " + given.tolerance());
+        }
+        if (given.sourceSkew().isNegative()) {
+            throw new IllegalArgumentException("--source-skew must not be negative: " + given.sourceSkew());
+        }
         // R2-mig-02: the options of the locations as the stores read them, unknown ones refused.
         final PlanOptions options = given.checked();
         // R1-spi-02: 5.0 only takes a namespace every backend stores.
@@ -255,6 +262,11 @@ public final class Migration {
         }
         Plan.Slots slots = Plan.Slots.of(bits, options.tolerance().toMillis(), slotOffset);
         final boolean rolling = shared != null && shared.rolling();
+        if (rolling && !snapshot.segments().isEmpty()) {
+            throw new MigrationAbortedException("the shared namespace [" + options.namespace() + "] also holds 4.x segment keys ("
+                + snapshot.segments().keySet() + "): a rolling migration (slot offset " + slotOffset
+                + ") leaves 4.x running and cannot migrate segments safely; stop every 4.x instance sharing it and migrate at once with --slot-offset 0");
+        }
         boolean share = snapshot.segments().keySet().stream().anyMatch(key -> key.name().equals(Legacy4x.SHARE) || key.name().startsWith(Legacy4x.SHARE + "@"));
         if (share && legacy == null && !options.renames().containsKey(Legacy4x.SHARE)) {
             throw new MigrationAbortedException("4.x key [" + options.namespace() + "." + Legacy4x.SHARE + "] needs --layout-config (or --rename "
@@ -281,9 +293,16 @@ public final class Migration {
                 Long targetNext = target.range(mapping.targetKey()).map(RangeState::next).orElse(null);
                 segments.add(new Plan.SegmentPlan(key.namespace(), key.name(), mapping.generator(), mapping.period(), mapping.targetKey(), entry.getValue(),
                     next(key.toString(), entry.getValue(), 0), targetNext));
-                if (key.name().contains(".") && legacy == null) {
-                    warnings.add("4.x key [" + key + "] may belong to a namespace [" + key.namespace() + "." + key.name().substring(0, key.name().indexOf('.'))
-                        + "]: give --layout-config so plan knows the namespaces in use");
+                if (key.name().contains(".")) {
+                    int at = key.name().indexOf('@');
+                    String base = at < 0 ? key.name() : key.name().substring(0, at);
+                    if (legacy == null) {
+                        warnings.add("4.x key [" + key + "] may belong to a namespace [" + key.namespace() + "." + key.name().substring(0, key.name().indexOf('.'))
+                            + "]: give --layout-config so plan knows the namespaces in use");
+                    } else if (!legacy.segments().containsKey(base)) {
+                        warnings.add("4.x key [" + key + "] is not declared in --layout-config and may belong to another namespace ["
+                            + key.namespace() + "." + key.name().substring(0, key.name().indexOf('.')) + "]");
+                    }
                 }
             }
             slotTarget.namespace(options.namespace()).ifPresent(state -> {
@@ -561,7 +580,7 @@ public final class Migration {
             + ", next floor W");
         if (plan.shared() != null) {
             out.println("  shared cosid.generator.namespace: 4.x machine ids up to " + plan.shared().maxMachineId() + ", 4.x hard cap "
-                + plan.shared().recommendedOffset() + ", node bits " + plan.shared().nodeBits() + (plan.shared().rolling() ? "; rolling" : "; at once")
+                + plan.shared().legacyCap() + ", node bits " + plan.shared().nodeBits() + (plan.shared().rolling() ? "; rolling" : "; at once")
                 + "; headroom " + plan.shared().headroom()
                 + (plan.shared().guaranteed() ? " (guaranteed)" : " (4.x must stay below the slot offset)"));
         }
@@ -652,7 +671,8 @@ public final class Migration {
      *     <li>Snapshots the source, waits the quiet period, snapshots again; any change aborts, so does a key that is
      *     not migrated unless {@code --allow-unmigrated} names it.</li>
      *     <li>Seals each 4.x segment with one atomic increment of {@code sealGap}, whose result bounds everything 4.x
-     *     reserved before it; a segment already at {@code planned + sealGap} or beyond was sealed by an earlier run.</li>
+     *     reserved before it, and records each seal in a sibling checkpoint file so an interrupted run skips only the
+     *     segments it actually sealed.</li>
      *     <li>Raises each 5.0 key to {@code lastMaxId + 1 + gap} (M1).</li>
      *     <li>Records the slot metadata and raises every slot's next floor to W (M2).</li>
      * </ol>
@@ -665,12 +685,23 @@ public final class Migration {
         if (options.gap() < 0 || options.sealGap() <= 0) {
             throw new IllegalArgumentException("--gap must not be negative and --seal-gap must be positive");
         }
+        if (options.observe().isNegative()) {
+            throw new IllegalArgumentException("--observe must not be negative: " + options.observe());
+        }
+        if (options.sourceSkew().isNegative()) {
+            throw new IllegalArgumentException("--source-skew must not be negative: " + options.sourceSkew());
+        }
         Plan plan = Json.read(options.plan(), Plan.class);
         if (!Plan.FORMAT.equals(plan.format())) {
             throw new MigrationAbortedException(options.plan() + " is no " + Plan.FORMAT + " file");
         }
         // A shared namespace migrated rolling: 4.x keeps running there, the slot offset keeps the nodes apart (§2.7).
         boolean rolling = plan.shared() != null && plan.shared().rolling();
+        if (rolling && !plan.segments().isEmpty()) {
+            throw new MigrationAbortedException("the shared namespace [" + plan.namespace() + "] holds 4.x segment keys: a rolling"
+                + " migration (slot offset " + plan.slots().slotOffset() + ") cannot migrate segments while 4.x runs; stop every 4.x instance sharing"
+                + " it and re-plan with --slot-offset 0");
+        }
         if (!options.confirmStopped() && !rolling) {
             throw new MigrationAbortedException("apply needs --confirm-stopped: stop every 4.x instance of the namespace first (09 §2)");
         }
@@ -701,6 +732,11 @@ public final class Migration {
             long observed = 0;
             LegacySnapshot snapshot = first;
             if (rolling) {
+                if (!snapshot.segments().isEmpty()) {
+                    throw new MigrationAbortedException("the shared namespace [" + plan.namespace() + "] holds 4.x segment keys ("
+                        + snapshot.segments().keySet() + "): a rolling migration (slot offset " + plan.slots().slotOffset()
+                        + ") cannot migrate segments while 4.x runs; stop every 4.x instance sharing it and re-plan with --slot-offset 0");
+                }
                 warnings.add("a rolling migration of the shared namespace: no quiet period, 4.x keeps running with machine ids below the slot offset "
                     + plan.slots().slotOffset() + (plan.shared().guaranteed() ? "" : " (4.x must not hand out machine ids >= "
                     + plan.slots().slotOffset() + "; verify checks it)"));
@@ -758,8 +794,13 @@ public final class Migration {
             }
 
             // 1. Seal: one atomic increment per segment; the result bounds every range 4.x reserved before it.
-            Map<LegacySnapshot.Key, Long> lastMaxIds = new TreeMap<>();
-            Map<LegacySnapshot.Key, Long> sealedAt = new TreeMap<>();
+            // A prior seal is recognized only from an explicit checkpoint (or prior result) of this exact plan, never
+            // inferred from current - planned >= sealGap, which would cause duplicate ids if 4.x advanced before stopping.
+            final String planSha256 = Json.sha256(options.plan());
+            final Path sealsPath = sealsFile(options.result());
+            final Map<LegacySnapshot.Key, Long> lastMaxIds = new TreeMap<>();
+            final Map<LegacySnapshot.Key, Long> sealedAt = new TreeMap<>();
+            final Map<String, SealCheckpoint.Entry> priorSeals = loadPriorSeals(sealsPath, options.result(), planSha256, plan.namespace());
             for (Map.Entry<LegacySnapshot.Key, Long> entry : snapshot.segments().entrySet()) {
                 LegacySnapshot.Key key = entry.getKey();
                 long current = entry.getValue();
@@ -770,58 +811,101 @@ public final class Migration {
                     lastMaxIds.put(key, current);
                     continue;
                 }
-                Plan.SegmentPlan segment = planned.get(key);
-                if (segment != null && current - segment.lastMaxId() >= options.sealGap()) {
-                    // Sealed by an earlier run of this plan: what 4.x reserved before that seal is at most current - sealGap.
-                    lastMaxIds.put(key, current - options.sealGap());
+                SealCheckpoint.Entry prior = priorSeals.get(key.toString());
+                if (prior != null && current == prior.sealedAt()) {
+                    lastMaxIds.put(key, prior.lastMaxId());
                     sealedAt.put(key, current);
                     warnings.add("segment [" + key + "] was already sealed at " + current + " by an earlier apply");
                     continue;
                 }
+                if (prior != null && current > prior.sealedAt()) {
+                    warnings.add("segment [" + key + "] grew from sealed value " + prior.sealedAt() + " to " + current
+                        + " since an earlier apply: re-sealing from " + current);
+                }
                 long sealed = source.segments().seal(key.namespace(), key.name(), options.sealGap());
-                lastMaxIds.put(key, sealed - options.sealGap());
+                long lastMaxId = sealed - options.sealGap();
+                lastMaxIds.put(key, lastMaxId);
                 sealedAt.put(key, sealed);
+                priorSeals.put(key.toString(), new SealCheckpoint.Entry(key.namespace(), key.name(), lastMaxId, options.sealGap(), sealed));
+                Json.writeAtomic(sealsPath, new SealCheckpoint(SealCheckpoint.FORMAT, planSha256, plan.namespace(), priorSeals));
             }
 
             // 2. Ranges (M1): next = lastMaxId + 1 + gap, only ever raised.
-            Map<String, ApplyResult.SegmentResult> results = new LinkedHashMap<>();
-            Map<String, Long> wanted = new LinkedHashMap<>();
-            Map<String, LegacySnapshot.Key> sourceOf = new LinkedHashMap<>();
+            // Every sealed source key is recorded in the result even when multiple 4.x keys map to one 5.0 target key,
+            // so verify checks post-seal stability on every sealed 4.x key.
+            final Map<String, Long> wanted = new LinkedHashMap<>();
+            final Map<LegacySnapshot.Key, String> targetOf = new LinkedHashMap<>();
+            final Map<LegacySnapshot.Key, Long> nextOf = new LinkedHashMap<>();
             for (Map.Entry<LegacySnapshot.Key, Long> entry : lastMaxIds.entrySet()) {
                 KeyMapper.Mapping mapping = mapper.map(entry.getKey().name());
                 long next = next(entry.getKey().toString(), entry.getValue(), options.gap());
-                Long other = wanted.get(mapping.targetKey());
-                if (other == null || next > other) {
-                    wanted.put(mapping.targetKey(), next);
-                    sourceOf.put(mapping.targetKey(), entry.getKey());
-                }
+                targetOf.put(entry.getKey(), mapping.targetKey());
+                nextOf.put(entry.getKey(), next);
+                wanted.merge(mapping.targetKey(), next, Math::max);
             }
+            Map<String, RangeState> raised = new LinkedHashMap<>();
             for (Map.Entry<String, Long> entry : wanted.entrySet()) {
                 RangeState state = target.raise(entry.getKey(), entry.getValue());
                 if (state.sealed()) {
                     warnings.add("5.0 key [" + entry.getKey() + "] is sealed in the target: its generator will refuse it");
                 }
-                LegacySnapshot.Key key = sourceOf.get(entry.getKey());
-                results.put(entry.getKey(), new ApplyResult.SegmentResult(key.namespace(), key.name(), entry.getKey(), lastMaxIds.get(key), entry.getValue(),
-                    state.next(), sealedAt.get(key)));
+                raised.put(entry.getKey(), state);
+            }
+            List<ApplyResult.SegmentResult> results = new ArrayList<>(lastMaxIds.size());
+            for (Map.Entry<LegacySnapshot.Key, Long> entry : lastMaxIds.entrySet()) {
+                LegacySnapshot.Key key = entry.getKey();
+                String targetKey = targetOf.get(key);
+                results.add(new ApplyResult.SegmentResult(key.namespace(), key.name(), targetKey, entry.getValue(), nextOf.get(key),
+                    raised.get(targetKey).next(), sealedAt.get(key)));
             }
 
             // 3. Slots (M2): metadata, every slot free, next floor W.
             NamespaceState slots = slotTarget.prepare(plan.namespace(), plan.slots().limit(), plan.slots().toleranceMillis(), plan.slots().slotOffset(), w);
-            ApplyResult result = new ApplyResult(ApplyResult.FORMAT, Json.sha256(options.plan()), plan.namespace(), plan.source(), plan.target(),
+            ApplyResult result = new ApplyResult(ApplyResult.FORMAT, planSha256, plan.namespace(), plan.source(), plan.target(),
                 plan.machineTarget(), plan.renames(), List.copyOf(new TreeSet<>(options.allowUnmigrated())), appliedAt,
                 snapshot.maxTimestamp(), sourceSkew, w, Instant.ofEpochMilli(w).toString(), options.gap(), options.sealSource(), options.sealGap(),
-                observed, plan.slots(), List.copyOf(results.values()), warnings, plan.shared(), generatorNamespace,
+                observed, plan.slots(), List.copyOf(results), warnings, plan.shared(), generatorNamespace,
                 machineNamespaces.isEmpty() ? null : machineNamespaces);
             Json.write(options.result(), result);
             out.println("Applied plan for namespace [" + plan.namespace() + "] at " + Instant.ofEpochMilli(appliedAt) + ": " + results.size()
                 + " key(s), " + slots.slots() + " slot(s) with next floor >= W = " + w + " (" + result.notBefore() + ")");
-            for (ApplyResult.SegmentResult segment : results.values()) {
+            for (ApplyResult.SegmentResult segment : results) {
                 out.println("  " + segment.targetKey() + " next = " + segment.targetNext() + (segment.sealedAt() == null ? "" : "  (4.x sealed at " + segment.sealedAt() + ")"));
             }
             warnings.forEach(warning -> out.println("  WARNING " + warning));
             return result;
         }
+    }
+
+    /** The sibling seal-checkpoint path of an {@code apply-result.json}. */
+    static Path sealsFile(Path result) {
+        String name = Objects.requireNonNull(result.getFileName(), () -> "No file name for " + result).toString();
+        String sibling = name.endsWith(".json") ? name.substring(0, name.length() - 5) + ".seals.json" : name + ".seals.json";
+        return result.resolveSibling(sibling);
+    }
+
+    private static Map<String, SealCheckpoint.Entry> loadPriorSeals(Path sealsPath, Path resultPath, String planSha256, String namespace) {
+        Map<String, SealCheckpoint.Entry> loaded = new TreeMap<>();
+        if (Files.exists(resultPath)) {
+            ApplyResult existing = Json.read(resultPath, ApplyResult.class);
+            if (ApplyResult.FORMAT.equals(existing.format()) && planSha256.equals(existing.planSha256()) && namespace.equals(existing.namespace())
+                && existing.sealed() && existing.segments() != null) {
+                for (ApplyResult.SegmentResult segment : existing.segments()) {
+                    if (segment.sealedAt() != null) {
+                        String key = segment.sourceNamespace() + "." + segment.sourceName();
+                        loaded.put(key, new SealCheckpoint.Entry(segment.sourceNamespace(), segment.sourceName(), segment.lastMaxId(), existing.sealGap(),
+                            segment.sealedAt()));
+                    }
+                }
+            }
+        }
+        if (Files.exists(sealsPath)) {
+            SealCheckpoint checkpoint = Json.read(sealsPath, SealCheckpoint.class);
+            if (SealCheckpoint.FORMAT.equals(checkpoint.format()) && planSha256.equals(checkpoint.planSha256()) && namespace.equals(checkpoint.namespace())) {
+                loaded.putAll(checkpoint.seals());
+            }
+        }
+        return loaded;
     }
 
     /**

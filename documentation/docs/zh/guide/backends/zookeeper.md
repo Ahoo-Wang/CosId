@@ -4,6 +4,10 @@
 主要目标为 3.9；CI 在两者上都运行 TCK。3.7.2 与 3.6.4 通过过一次 TCK（不承诺支持）。3.5 及更早版本预计会失败，
 因为 acquire 用只读 `multi` 读取槽位。
 
+**不含 Netty。** 该模块排除了 `org.apache.zookeeper:zookeeper` 传递引入的所有 `io.netty` 依赖：ZooKeeper 客户端默认使用
+`ClientCnxnSocketNIO`，而 ZooKeeper 带来的 Netty 4.1 会与 Lettuce 7（需要 Netty 4.2）在 Linux 上共用 classpath 时冲突。
+除非自行引入匹配的 Netty，否则不要把 `zookeeper.clientCnxnSocket` 设为 `ClientCnxnSocketNetty`。
+
 ## 配置
 
 ```yaml
@@ -31,7 +35,7 @@ cosid:
 | 节点 | 数据 |
 |---|---|
 | `/cosid/range/{key}` | 下一个值的十进制文本，封存后追加 `:sealed`；永不删除，且**在任何 store 使用该 key 期间不得删除**（迁移工具的 `purge` 只能在所有实例停止后运行）：store 会在自己上次写入的版本上直接 CAS，节点被重建到同一版本时会通过 `czxid` 发现并拒绝，但这次写入本身无法撤回 |
-| `/cosid/slot/{ns}` | 命名空间的 `limit` 与 `tolerance` |
+| `/cosid/slot/{ns}` | 命名空间的 `limit`、`tolerance` 与 `slotOffset` |
 | `/cosid/slot/{ns}/{slot}` | 以 `name=value` 行表示的槽位：owner key、incarnation、上一个 owner key、**fence**、ttl、tolerance、floor、过期时间与 ceiling 的下限、next floor |
 | `/cosid/slot/{ns}/.clock` | 每次 acquire 都会写入；其 `mtime` 是过期判断所用的 `now` |
 | `/cosid/owner/{ns}/{ownerKey}` | 该 key 上次持有的槽位，与每次 acquire 在同一个 `multi` 中写入 |

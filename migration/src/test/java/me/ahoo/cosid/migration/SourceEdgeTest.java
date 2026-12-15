@@ -15,8 +15,10 @@ package me.ahoo.cosid.migration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import me.ahoo.cosid.migration.source.SourceReader;
@@ -37,6 +39,7 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.Statement;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** 4.x data the writers do not produce: odd nodes, a store of segments only, seals that cannot happen. */
@@ -87,6 +90,37 @@ class SourceEdgeTest {
             assertThat(snapshot.machines().get("__counter"), is("00000003"));
             assertThat(reader.seal(ns, "empty", 10), is(10L));
             assertThrows(IllegalStateException.class, () -> reader.seal(ns, "missing", 10));
+        }
+    }
+
+    @Test
+    void zookeeperSkipsDottedNamespaceMachineDirectoriesAndFiltersUnrecognized() throws Exception {
+        // MIG-09: /cosid/{ns}.v2 holding 4.x machine metadata is not mistaken for a segment of {ns},
+        // and unrecognized nodes owned by a known dotted namespace are not reported twice under {ns}.
+        TestBackend.Store store = TestBackend.ZOOKEEPER.store();
+        String ns = namespace();
+        String dotted = ns + ".v2";
+        try (CuratorFramework client = Zookeeper.open(store.location())) {
+            client.create().creatingParentsIfNeeded().forPath("/cosid/" + ns + ".order", ByteBuffer.allocate(8).putLong(10).array());
+            client.create().creatingParentsIfNeeded().forPath("/cosid/" + dotted + "/__itc_idx/host-1", "0|1700000000000".getBytes(StandardCharsets.UTF_8));
+            client.create().creatingParentsIfNeeded().forPath("/cosid/" + dotted + ".item", ByteBuffer.allocate(8).putLong(20).array());
+            client.create().forPath("/cosid/" + dotted + ".weird", "abc".getBytes(StandardCharsets.UTF_8));
+        }
+        try (SourceReader reader = Sources.open(store.location())) {
+            SourceSnapshot raw = reader.read(ns);
+            assertThat("machine metadata directory is skipped as a segment", raw.segments().containsKey("v2"), is(false));
+            LegacySnapshot snapshot = LegacySnapshot.read(reader, reader, ns, Map.of(dotted, Set.of("item")));
+            assertThat(snapshot.segments().get(new LegacySnapshot.Key(ns, "order")), is(10L));
+            assertThat(snapshot.segments().get(new LegacySnapshot.Key(dotted, "item")), is(20L));
+            assertThat(snapshot.unrecognized().stream().filter(line -> line.contains(".weird")).count(), is(1L));
+            assertThat(snapshot.unrecognized(), not(hasItem(containsString("[" + ns + ".v2.weird]"))));
+        }
+        try (CuratorFramework client = Zookeeper.open(store.location())) {
+            client.delete().forPath("/cosid/" + dotted + ".weird");
+        }
+        try (SourceReader reader = Sources.open(store.location())) {
+            LegacySnapshot clean = LegacySnapshot.read(reader, reader, ns, Map.of(dotted, Set.of("item")));
+            assertThat(clean.unrecognized(), empty());
         }
     }
 

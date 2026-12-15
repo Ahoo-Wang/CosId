@@ -61,7 +61,7 @@ the backing store (the id endpoints, the `cosid` endpoint) use that same store, 
 
 A client token may use only the client paths: the store primitives and `/ids/**`, under `spring.mvc.servlet.path`.
 Every other path, Actuator and springdoc wherever `management.endpoints.web.base-path` or `springdoc.*.path` put them,
-needs a token of `auth.tokens`; a client token gets `403` there. (`auth.admin-paths` of 5.0.0-alpha.1 is gone.) The
+needs a token of `auth.tokens`; a client token gets `403` there. The
 server refuses a `management.server.port` other than `server.port`, which this authentication would not cover, unless
 it is anonymous.
 

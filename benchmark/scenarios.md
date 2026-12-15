@@ -81,7 +81,7 @@ on a developer machine: below.
 ## The release gate (R5-A): the `Release Gate` workflow
 
 The workflow (`.github/workflows/release-gate.yml`, run by hand with a `ref`, default `main`) measures one commit in
-eight jobs, one per scenario group: `snowflake` (P1–P4), `segment` (P5, P6, P8), `codec-filler` (P9, P12),
+eight jobs, one per scenario group: `snowflake` (P1–P4, P13), `segment` (P5, P6, P8), `codec-filler` (P9, P12),
 `spring-start` (P11), and one per store for P7 / P10 — `mysql` (MySQL 8.4), `redis` (Redis 7), `mongo` (a MongoDB 7.0
 single-node replica set) and `zookeeper` (ZooKeeper 3.9), each starting only its own store, so no other container
 shares the runner. Every job uses the same pinned JDK 21 patch release (Temurin, `JAVA_VERSION` in the workflow; the

@@ -71,7 +71,7 @@ Each group of keys shares one hash tag, so every script runs on one Cluster node
 |---|---|---|
 | `cosid:{key}` | string | the next value of a range key, decimal (exact beyond 2^53) |
 | `cosid:{key}:sealed` | string | the seal marker |
-| `cosid:{ns}:meta` | hash | `limit`, `tolerance` of the namespace |
+| `cosid:{ns}:meta` | hash | `limit`, `tolerance`, `slotOffset` of the namespace |
 | `cosid:{ns}:slot` | hash | slot → `ownerKey\|incarnation\|lastOwnerKey\|fence\|expiresAt\|floor\|ceiling\|nextFloor` |
 | `cosid:{ns}:free` | sorted set | free slots by number, prefilled `0..limit-1` |
 | `cosid:{ns}:live` | sorted set | live leases by `expiresAt` |

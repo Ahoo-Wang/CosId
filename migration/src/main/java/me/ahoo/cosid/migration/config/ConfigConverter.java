@@ -234,10 +234,11 @@ public final class ConfigConverter {
         });
         reserveTimeouts(stores, generators, report);
         if (legacy.cosidEnabled()) {
-            if (generators.containsKey("cosid")) {
+            String cosidName = generators.containsKey("cosid") ? "cosid80" : legacy.cosidGeneratorName();
+            if (!"cosid".equals(cosidName)) {
                 report.add("cosid.generator: a generator named [cosid] exists already; the CosIdGenerator is written as [cosid80]");
             }
-            generators.put(generators.containsKey("cosid") ? "cosid80" : "cosid", cosid80(config, report, handled));
+            generators.put(cosidName, cosid80(config, report, handled));
         }
         if (legacy.snowflakeEnabled() && legacy.segmentEnabled() && legacy.snowflakes().containsKey(Legacy4x.DEFAULT)
             && legacy.segments().containsKey(Legacy4x.SEGMENT_SHARE)) {
@@ -1059,7 +1060,7 @@ public final class ConfigConverter {
         legacy.snowflakes().forEach((name, prefix) -> layouts.put(name, legacy.snowflakeLayout(prefix)));
         if (legacy.cosidEnabled()) {
             // config keeps the 4.x bits of the CosIdGenerator (D36).
-            layouts.put("cosid", legacy.cosidLayout());
+            layouts.put(legacy.cosidGeneratorName(), legacy.cosidLayout());
         }
         return layouts;
     }

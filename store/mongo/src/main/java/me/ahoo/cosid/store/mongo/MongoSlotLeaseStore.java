@@ -123,7 +123,7 @@ public final class MongoSlotLeaseStore implements SlotLeaseStore {
      * A slot lease store on a database whose client the caller owns.
      *
      * @param database the database
-     * @param timeout  the operation timeout ({@code timeoutMS}); zero means none
+     * @param timeout  the operation timeout ({@code timeoutMS}); positive
      */
     public MongoSlotLeaseStore(MongoDatabase database, Duration timeout) {
         this(database, timeout, WriteConcern.MAJORITY);
@@ -133,7 +133,7 @@ public final class MongoSlotLeaseStore implements SlotLeaseStore {
      * A slot lease store on a database whose client the caller owns, writing with the given concern.
      *
      * @param database     the database
-     * @param timeout      the operation timeout ({@code timeoutMS}); zero means none
+     * @param timeout      the operation timeout ({@code timeoutMS}); positive
      * @param writeConcern the write concern, acknowledged ({@code majority} keeps leases across a failover)
      */
     public MongoSlotLeaseStore(MongoDatabase database, Duration timeout, WriteConcern writeConcern) {

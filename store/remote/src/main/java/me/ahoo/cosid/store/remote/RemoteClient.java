@@ -46,8 +46,9 @@ final class RemoteClient implements AutoCloseable {
         Objects.requireNonNull(baseUrl, "baseUrl");
         String base = baseUrl.toString();
         this.baseUrl = URI.create(base.endsWith("/") ? base.substring(0, base.length() - 1) : base);
-        if (this.baseUrl.getScheme() == null || !this.baseUrl.getScheme().startsWith("http")) {
-            throw new IllegalArgumentException("baseUrl must be an http or https URL: " + baseUrl);
+        String scheme = this.baseUrl.getScheme();
+        if ((!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) || this.baseUrl.getHost() == null) {
+            throw new IllegalArgumentException("baseUrl must be an http or https URL with a host: " + baseUrl);
         }
         this.authorization = Objects.requireNonNull(token, "token").filter(value -> !value.isBlank()).map(value -> "Bearer " + value.trim());
         this.requestTimeout = positive(requestTimeout, "requestTimeout");
@@ -79,8 +80,8 @@ final class RemoteClient implements AutoCloseable {
         RemoteStoreException error(String call) {
             Object message = body.get("message");
             String text = call + " failed: HTTP " + status + (code() == null ? "" : " " + code()) + (message == null ? "" : ": " + message);
-            if (RemoteApi.STORE_TIMEOUT.equals(code())) {
-                // The server's store timed out: a store timeout here too (StoreTimeoutException.isTimeout).
+            if (RemoteApi.STORE_TIMEOUT.equals(code()) || status == 504) {
+                // The server's store or an intermediate gateway timed out: a store timeout here too (StoreTimeoutException.isTimeout).
                 return new RemoteStoreException(status, code(), text, new StoreTimeoutException(text));
             }
             return new RemoteStoreException(status, code(), text);
@@ -139,7 +140,12 @@ final class RemoteClient implements AutoCloseable {
         try {
             return new Response(response.statusCode(), Json.readObject(text));
         } catch (IllegalArgumentException e) {
-            throw new RemoteStoreException(response.statusCode(), null, "POST " + path + " answered HTTP " + response.statusCode() + " without a JSON body: " + e.getMessage());
+            int status = response.statusCode();
+            String message = "POST " + path + " answered HTTP " + status + " without a JSON body: " + e.getMessage();
+            if (status == 504) {
+                throw new RemoteStoreException(status, null, message, new StoreTimeoutException(message, e));
+            }
+            throw new RemoteStoreException(status, null, message, e);
         }
     }
 

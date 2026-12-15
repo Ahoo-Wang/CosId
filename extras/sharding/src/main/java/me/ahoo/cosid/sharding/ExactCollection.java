@@ -74,6 +74,9 @@ public class ExactCollection<E> extends AbstractCollection<E> implements RandomA
     }
 
     public int indexOf(Object element) {
+        if (element == null) {
+            return -1;
+        }
         for (int i = 0; i < elements.length; i++) {
             if (element.equals(elements[i])) {
                 return i;

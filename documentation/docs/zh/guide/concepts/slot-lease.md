@@ -37,12 +37,18 @@ gantt
 ## 租约
 
 ```java
-public record SlotLease(String namespace, int slot, Owner owner,
-                        long fence,      // 每次所有权变化 +1；续约不变
-                        long expiresAt,  // 存储时钟，毫秒：他人何时可以取得该槽位
-                        long floor,      // 毫秒，不含：本任持有者的时间戳 > floor
-                        long ceiling,    // 毫秒，含：本任持有者的时间戳 ≤ ceiling
-                        long storeNow) {}
+public final class SlotLease {       // 通过 SlotLease.builder() 构造；toBuilder() 派生副本
+    String namespace();
+    int slot();
+    Owner owner();
+    long fence();                    // 每次所有权变化 +1；续约不变
+    long expiresAt();                // 存储时钟，毫秒：他人何时可以取得该槽位
+    long floor();                    // 毫秒，不含：本任持有者的时间戳 > floor
+    long ceiling();                  // 毫秒，含：本任持有者的时间戳 ≤ ceiling
+    long storeNow();
+    public static Builder builder();
+    public Builder toBuilder();
+}
 
 public record Owner(String key, UUID incarnation) {}
 ```

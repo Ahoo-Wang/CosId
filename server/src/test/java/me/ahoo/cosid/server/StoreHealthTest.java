@@ -13,22 +13,27 @@
 
 package me.ahoo.cosid.server;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import me.ahoo.cosid.lease.SlotLeaseStore;
 import me.ahoo.cosid.segment.RangeStore;
 import me.ahoo.cosid.store.Store;
+import me.ahoo.cosid.store.remote.RemoteApi;
 import me.ahoo.cosid.store.tck.InMemoryStore;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.health.contributor.Status;
 
+import java.net.http.HttpResponse;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** R1-server-02: readiness asks the backing store, liveness does not. */
 class StoreHealthTest {
@@ -36,6 +41,7 @@ class StoreHealthTest {
     static final class SwitchedStore implements Store {
         final InMemoryStore memory = new InMemoryStore();
         final AtomicBoolean down = new AtomicBoolean();
+        final AtomicReference<Error> error = new AtomicReference<>();
         final AtomicInteger reserves = new AtomicInteger();
         volatile CountDownLatch gate;
 
@@ -50,6 +56,10 @@ class StoreHealthTest {
                     } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
                     }
+                }
+                Error fatal = error.get();
+                if (fatal != null) {
+                    throw fatal;
                 }
                 if (down.get()) {
                     throw new IllegalStateException("backend down at redis://10.0.0.7:6379");
@@ -109,6 +119,47 @@ class StoreHealthTest {
             assertEquals(Status.DOWN, health.health().getStatus(), "the hung probe answers at once");
             assertEquals(3, store.reserves.get(), "one probe at a time");
             store.gate.countDown();
+        }
+    }
+
+    @Test
+    void probeErrorDoesNotWedgeReadiness() {
+        SwitchedStore store = new SwitchedStore();
+        AtomicLong now = new AtomicLong();
+        try (StoreHealthIndicator health = new StoreHealthIndicator(store, now::get)) {
+            store.error.set(new AssertionError("unexpected linkage or fatal error"));
+            assertEquals(Status.DOWN, health.health().getStatus());
+            assertEquals("AssertionError", health.health().getDetails().get("error"));
+
+            store.error.set(null);
+            now.addAndGet(StoreHealthIndicator.REUSE.toNanos());
+            assertEquals(Status.UP, health.health().getStatus(), "readiness recovers after an Error");
+        }
+    }
+
+    @Test
+    void readinessProbeKeyCannotBeMutatedOrSealedOverHttp() {
+        String idsToken = "ids-client-token-0123456789";
+        try (TestServer server = TestServer.memory(new InMemoryStore(),
+            "cosid.server.ids.enabled=true",
+            "cosid.server.auth.tokens[0]=" + TestServer.TOKEN,
+            "cosid.server.auth.clients[0].name=ids-client",
+            "cosid.server.auth.clients[0].token=" + idsToken,
+            "cosid.server.auth.clients[0].namespaces[0]=cosid-server",
+            "cosid.generators.order.strategy=segment",
+            "cosid.generators.order.store=mem")) {
+            assertEquals(200, server.get(RemoteApi.IDS + "/order", idsToken).statusCode(), "the scoped token can use /ids/**");
+            String sealBody = "{\"key\":\"" + StoreHealthIndicator.KEY + "\"}";
+            String reserveBody = "{\"key\":\"" + StoreHealthIndicator.KEY + "\",\"size\":1,\"initialOffset\":0}";
+            for (String token : new String[] {idsToken, TestServer.TOKEN}) {
+                HttpResponse<String> sealed = server.post(RemoteApi.SEAL, sealBody, token);
+                assertEquals(403, sealed.statusCode(), () -> "seal readiness key: " + sealed.body());
+                assertThat(sealed.body(), containsString("\"code\":\"" + RemoteApi.FORBIDDEN + "\""));
+                HttpResponse<String> reserved = server.post(RemoteApi.RESERVE, reserveBody, token);
+                assertEquals(403, reserved.statusCode(), () -> "reserve readiness key: " + reserved.body());
+                assertThat(reserved.body(), containsString("\"code\":\"" + RemoteApi.FORBIDDEN + "\""));
+            }
+            assertEquals(200, server.get("/actuator/health/readiness", null).statusCode(), "readiness probe still succeeds");
         }
     }
 }

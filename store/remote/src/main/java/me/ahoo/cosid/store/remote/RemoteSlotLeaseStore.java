@@ -23,6 +23,7 @@ import me.ahoo.cosid.lease.SlotLeaseStore;
 import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
@@ -41,20 +42,37 @@ final class RemoteSlotLeaseStore implements SlotLeaseStore {
 
     @Override
     public AcquireResult acquire(String namespace, Owner owner, int limit, Duration ttl, Duration tolerance, int slotOffset, OptionalInt preferredSlot) {
+        Objects.requireNonNull(namespace, "namespace");
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(preferredSlot, "preferredSlot");
+        if (limit < 1) {
+            throw new IllegalArgumentException("limit must be positive: " + limit);
+        }
+        if (slotOffset < 0) {
+            throw new IllegalArgumentException("slotOffset must not be negative: " + slotOffset);
+        }
+        final long ttlMillis = positiveMillis(ttl, "ttl");
+        final long toleranceMillis = toleranceMillis(tolerance);
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("namespace", namespace);
         body.put("ownerKey", owner.key());
         body.put("incarnation", owner.incarnation().toString());
         body.put("limit", limit);
-        body.put("ttlMs", ttl.toMillis());
-        body.put("toleranceMs", tolerance.toMillis());
+        body.put("ttlMs", ttlMillis);
+        body.put("toleranceMs", toleranceMillis);
         body.put("slotOffset", slotOffset);
         if (preferredSlot.isPresent()) {
             body.put("preferredSlot", preferredSlot.getAsInt());
         }
         RemoteClient.Response response = client.post(RemoteApi.ACQUIRE, body);
         if (response.status() == 200) {
-            AcquireReason reason = AcquireReason.valueOf(response.textField("reason"));
+            String reasonText = response.textField("reason");
+            AcquireReason reason;
+            try {
+                reason = AcquireReason.valueOf(reasonText);
+            } catch (IllegalArgumentException e) {
+                throw new RemoteStoreException(response.status(), null, "Field [reason] is not an AcquireReason: " + reasonText, e);
+            }
             boolean duplicateOwnerKey = Boolean.TRUE.equals(response.body().get("duplicateOwnerKey"));
             return AcquireResult.Acquired.builder(lease(response), reason).duplicateOwnerKey(duplicateOwnerKey).build();
         }
@@ -66,9 +84,12 @@ final class RemoteSlotLeaseStore implements SlotLeaseStore {
 
     @Override
     public Optional<SlotLease> renew(SlotLease lease, Duration ttl, Duration tolerance) {
+        Objects.requireNonNull(lease, "lease");
+        final long ttlMillis = positiveMillis(ttl, "ttl");
+        final long toleranceMillis = toleranceMillis(tolerance);
         Map<String, Object> body = held(lease);
-        body.put("ttlMs", ttl.toMillis());
-        body.put("toleranceMs", tolerance.toMillis());
+        body.put("ttlMs", ttlMillis);
+        body.put("toleranceMs", toleranceMillis);
         RemoteClient.Response response = client.post(RemoteApi.RENEW, body);
         if (response.status() == 200) {
             return Optional.of(lease(response));
@@ -81,6 +102,7 @@ final class RemoteSlotLeaseStore implements SlotLeaseStore {
 
     @Override
     public boolean release(SlotLease lease, long lastIssued) {
+        Objects.requireNonNull(lease, "lease");
         Map<String, Object> body = held(lease);
         body.put("lastIssued", lastIssued);
         RemoteClient.Response response = client.post(RemoteApi.RELEASE, body);
@@ -109,10 +131,24 @@ final class RemoteSlotLeaseStore implements SlotLeaseStore {
     }
 
     private static SlotLease lease(RemoteClient.Response response) {
-        Owner owner = new Owner(response.textField("ownerKey"), UUID.fromString(response.textField("incarnation")));
+        String incarnationText = response.textField("incarnation");
+        UUID incarnation;
+        try {
+            incarnation = UUID.fromString(incarnationText);
+        } catch (IllegalArgumentException e) {
+            throw new RemoteStoreException(response.status(), null, "Field [incarnation] is not a UUID: " + incarnationText, e);
+        }
+        long slotValue = response.longField("slot");
+        int slot;
+        try {
+            slot = Math.toIntExact(slotValue);
+        } catch (ArithmeticException e) {
+            throw new RemoteStoreException(response.status(), null, "Field [slot] is out of int range: " + slotValue, e);
+        }
+        Owner owner = new Owner(response.textField("ownerKey"), incarnation);
         return SlotLease.builder()
             .namespace(response.textField("namespace"))
-            .slot(Math.toIntExact(response.longField("slot")))
+            .slot(slot)
             .owner(owner)
             .fence(response.longField("fence"))
             .expiresAt(response.longField("expiresAt"))
@@ -120,6 +156,22 @@ final class RemoteSlotLeaseStore implements SlotLeaseStore {
             .ceiling(response.longField("ceiling"))
             .storeNow(response.longField("storeNow"))
             .build();
+    }
+
+    private static long positiveMillis(Duration duration, String name) {
+        Objects.requireNonNull(duration, name);
+        if (duration.isNegative() || duration.isZero()) {
+            throw new IllegalArgumentException(name + " must be positive: " + duration);
+        }
+        return duration.toMillis();
+    }
+
+    private static long toleranceMillis(Duration tolerance) {
+        Objects.requireNonNull(tolerance, "tolerance");
+        if (tolerance.isNegative()) {
+            throw new IllegalArgumentException("tolerance must not be negative: " + tolerance);
+        }
+        return tolerance.toMillis();
     }
 
     private static RuntimeException failure(RemoteClient.Response response, String namespace, String call) {

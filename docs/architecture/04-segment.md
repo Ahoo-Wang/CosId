@@ -36,12 +36,18 @@ public final class SegmentGenerator implements IdGenerator, AutoCloseable {
     public void close();
 }
 
-public record BatchPolicy(long step,              // 默认 100;单次预留的最小规模
-                          long initialOffset,     // 默认 1(不发 0,与 4.x 一致;IdFiller 把 0 视为未设置)
-                          Duration lookahead,     // 默认 1s;手里的余量希望撑多久;ZERO 表示不预取(等价 4.x DefaultSegmentId)
-                          long maxBatch,          // 默认 max(step × 1000, 2^20) 向上取整到 step 的倍数(BatchPolicy.defaultMaxBatch);必须是 step 的整数倍
-                          Duration reserveTimeout,// 默认 3s;调用方同步等待补充的上限
-                          Optional<Duration> rangeTtl) {}  // 默认不设;对应 4.x segment ttl:区间取得后超过该时长未用完则丢弃
+// D39:final class + builder(无 public 构造器,访问器同名,另有 DEFAULT 常量)
+public final class BatchPolicy {
+    public long step();                           // 默认 100;单次预留的最小规模
+    public long initialOffset();                  // 默认 1(不发 0,与 4.x 一致;IdFiller 把 0 视为未设置)
+    public Duration lookahead();                  // 默认 1s;手里的余量希望撑多久;ZERO 表示不预取(等价 4.x DefaultSegmentId)
+    public long maxBatch();                       // 默认 max(step × 1000, 2^20) 向上取整到 step 的倍数(BatchPolicy.defaultMaxBatch);必须是 step 的整数倍
+    public Duration reserveTimeout();             // 默认 3s;调用方同步等待补充的上限
+    public Optional<Duration> rangeTtl();         // 默认不设;对应 4.x segment ttl:区间取得后超过该时长未用完则丢弃
+    public static Builder builder();
+    public BatchPolicy withStep(long step);
+    public BatchPolicy withLookahead(Duration lookahead);
+}
 ```
 
 - 预留规模 = `min(maxBatch, roundUpToStep(速率估计 × lookahead))`,且不小于 `step`。按**时间预算**自适应,重启后不会一次烧掉大量号段。
@@ -108,9 +114,12 @@ public final class PeriodicSegmentGenerator implements AutoCloseable {
     public GroupedId generate();                 // GroupedId(period, value)
 }
 
-public record PeriodicPolicy(Duration prewarm,   // 默认 1min:距期末不足该时长时预热下一期
-                             Optional<Duration> sealAfter) // 默认 empty = 不封存;设置后,期末 + sealAfter 时封存旧期 key(建议 ≥ 1 天)
-{}
+// D39:final class + builder(另有 DEFAULT 常量)
+public final class PeriodicPolicy {
+    public Duration prewarm();                    // 默认 1min:距期末不足该时长时预热下一期
+    public Optional<Duration> sealAfter();        // 默认 empty = 不封存;设置后,期末 + sealAfter 时封存旧期 key(建议 ≥ 1 天)
+    public static Builder builder();
+}
 
 public record GroupedId(String period, long value) {}
 

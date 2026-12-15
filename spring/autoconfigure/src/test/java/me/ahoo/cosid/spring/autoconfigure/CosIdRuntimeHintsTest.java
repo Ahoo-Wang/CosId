@@ -50,18 +50,31 @@ class CosIdRuntimeHintsTest {
         RuntimeHints hints = new RuntimeHints();
         new CosIdRuntimeHints().registerHints(hints, getClass().getClassLoader());
         for (String resource : List.of("META-INF/services/me.ahoo.cosid.store.StoreProvider", "META-INF/services/me.ahoo.cosid.store.jdbc.JdbcDialect",
-            "me/ahoo/cosid/store/jdbc/schema-mysql.sql", "me/ahoo/cosid/store/redis/reserve.lua")) {
+            "META-INF/services/org.axonframework.common.IdentifierFactory", "me/ahoo/cosid/store/jdbc/schema-mysql.sql",
+            "me/ahoo/cosid/store/redis/reserve.lua")) {
             assertTrue(RuntimeHintsPredicates.resource().forResource(resource).test(hints), resource);
         }
         for (String provider : CosIdRuntimeHints.STORE_PROVIDERS) {
             assertTrue(RuntimeHintsPredicates.reflection().onType(org.springframework.aot.hint.TypeReference.of(provider))
                 .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS).test(hints), provider);
         }
+        for (String dialect : CosIdRuntimeHints.JDBC_DIALECTS) {
+            assertTrue(RuntimeHintsPredicates.reflection().onType(org.springframework.aot.hint.TypeReference.of(dialect))
+                .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS).test(hints), dialect);
+        }
+        assertTrue(RuntimeHintsPredicates.reflection().onType(org.springframework.aot.hint.TypeReference.of(CosIdRuntimeHints.AXON_IDENTIFIER_FACTORY))
+            .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS).test(hints), "the Axon identifier factory");
         assertTrue(CosIdRuntimeHints.STORE_PROVIDERS.contains("me.ahoo.cosid.store.remote.RemoteStoreProvider"));
         assertTrue(RuntimeHintsPredicates.reflection().onType(me.ahoo.cosid.store.remote.RemoteStoreProvider.class)
             .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS).test(hints), "the remote store provider");
         assertTrue(RuntimeHintsPredicates.reflection().onType(CosIdGeneratorRegistrar.GeneratorBean.class).test(hints));
         assertTrue(RuntimeHintsPredicates.reflection().onType(CosIdEndpoint.Generator.class).test(hints));
+        for (Class<?> recordType : List.of(CosIdProperties.Generator.class, CosIdProperties.NamedMachine.class, CosIdProperties.Store.class)) {
+            assertTrue(RuntimeHintsPredicates.reflection().onType(recordType)
+                .withMemberCategory(MemberCategory.INVOKE_DECLARED_CONSTRUCTORS).test(hints), recordType.getName());
+            assertTrue(RuntimeHintsPredicates.reflection().onType(recordType)
+                .withMemberCategory(MemberCategory.ACCESS_DECLARED_FIELDS).test(hints), recordType.getName());
+        }
     }
 
     @Test

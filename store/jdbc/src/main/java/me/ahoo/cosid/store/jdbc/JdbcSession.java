@@ -100,25 +100,56 @@ public final class JdbcSession {
     public <T> T transaction(SqlWork<T> work) throws SQLException {
         Objects.requireNonNull(work, "work");
         int isolation = connection.getTransactionIsolation();
-        if (isolation != Connection.TRANSACTION_READ_COMMITTED) {
+        boolean isolationChanged = isolation != Connection.TRANSACTION_READ_COMMITTED;
+        if (isolationChanged) {
             connection.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
         }
-        connection.setAutoCommit(false);
+        boolean autoCommitDisabled = false;
+        Throwable failure = null;
         try {
+            connection.setAutoCommit(false);
+            autoCommitDisabled = true;
             T result = work.run();
             connection.commit();
             return result;
         } catch (SQLException | RuntimeException | Error e) {
-            try {
-                connection.rollback();
-            } catch (SQLException rollback) {
-                e.addSuppressed(rollback);
+            failure = e;
+            if (autoCommitDisabled) {
+                try {
+                    connection.rollback();
+                } catch (SQLException rollback) {
+                    e.addSuppressed(rollback);
+                }
             }
             throw e;
         } finally {
-            connection.setAutoCommit(true);
-            if (isolation != Connection.TRANSACTION_READ_COMMITTED) {
-                connection.setTransactionIsolation(isolation);
+            SQLException cleanup = null;
+            if (autoCommitDisabled) {
+                try {
+                    connection.setAutoCommit(true);
+                } catch (SQLException e) {
+                    if (failure != null) {
+                        failure.addSuppressed(e);
+                    } else {
+                        cleanup = e;
+                    }
+                }
+            }
+            if (isolationChanged) {
+                try {
+                    connection.setTransactionIsolation(isolation);
+                } catch (SQLException e) {
+                    if (failure != null) {
+                        failure.addSuppressed(e);
+                    } else if (cleanup != null) {
+                        cleanup.addSuppressed(e);
+                    } else {
+                        cleanup = e;
+                    }
+                }
+            }
+            if (cleanup != null) {
+                throw cleanup;
             }
         }
     }

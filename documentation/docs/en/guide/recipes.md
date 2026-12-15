@@ -93,6 +93,18 @@ Bill numbers that restart every day:
       codec: [ { radix: { radix: 62 } } ]
 ```
 
+## Time-ordered UUIDs (no store or machine slot)
+
+```yaml
+cosid:
+  generators:
+    event-id:
+      strategy: uuidv7                                                    # RFC 9562 UUIDv7, monotonic per instance
+```
+
+Read as `UUID` via `UuidV7Generator.generateUuid()` (or `@CosId` `UUID` field), or as canonical 36-character text via
+`runtime.text("event-id")` (or `@CosId` `String` field).
+
 ## Second-precision ids
 
 ```yaml

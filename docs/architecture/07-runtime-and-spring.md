@@ -144,7 +144,7 @@ public @interface CosId {
 public interface IdFiller { void fill(Object entity); }
 ```
 
-- 支持 `long`/`Long`、`int`/`Integer`(范围检查)、`String`(使用生成器的 codec)。
+- 支持 `long`/`Long`、`int`/`Integer`(范围检查)、`String`(使用生成器的 codec / `runtime.text`)、`java.util.UUID`(适用于 `uuidv7`)。
 - 优先使用 setter/getter,否则直接访问字段;沿父类查找;解析泛型字段类型;每个类只允许一个 ID。
 - 只在 ID 未设置(`≤ 0` 或空串)时填充。
 - 按类缓存 `MethodHandle`,首次访问时解析。4.x 的 scanner 预注册改为懒加载。
@@ -199,6 +199,8 @@ cosid:
       strategy: cosid80
       machine: global                                        # 跨服务唯一的 80 位 ID
       codec: [ { radix: { radix: 62 } } ]
+    event:
+      strategy: uuidv7                                       # D46:RFC 9562 UUIDv7,无需 machine 或存储
     legacy:
       strategy: custom                                       # D41:按 Bean 名引用用户的 IdGenerator
       ref: myLegacyIdGenerator
@@ -209,8 +211,9 @@ cosid:
 - Snowflake 布局可在预设上覆盖 `epoch`、`unit`、`time-bits`、`node-bits`、`seq-bits`、`seq-reset-threshold`(#1336)。号段默认 `initial-offset` 为 1。
 - cosid80 复用同一组键(D36):`layout` 默认且只能是 `COSID_80`,`time-bits`/`node-bits`/`seq-bits`/`seq-reset-threshold` 可覆盖,`epoch`/`unit` 设置即报错;
   codec 只能是一个 `radix`(62/36,`width`/`pad-start` 报错)或 `friendly`(`zone`、`pad-start`,默认 true)。
+- `uuidv7`(D46)不需要 machine、存储或 `codec`;配置 `machine`、`ref` 或其他策略的无默认值键(如 `layout`、`store`、`period`、`codec`)会导致启动失败。
 - `cosid.namespace` 默认取 `spring.application.name`(D38),解析在 `CosIdAutoConfiguration` 中完成,`CosIdSpecs` 仍是纯函数;两者都未设置时用 `cosid` 并 WARN。
-- 未知的 `cosid.*` 键启动失败(`NoUnboundElementsBindHandler`,`cosid.stores.*.options` 除外,R1-spring-03)。
+- 未知的 `cosid.*` 键启动失败(`CosIdSpecs.UnknownKeys`,`cosid.stores.*.options`、集成与服务端键、系统属性与环境变量除外,R1-spring-03)。
 - 生成器与存储没有各自的 `enabled` 开关,依赖关系从声明中推导;总开关 `cosid.enabled`(默认 true)。
   集成保留各自的开关:`cosid.mybatis.enabled`、`cosid.activiti.enabled`、`cosid.flowable.enabled`(默认 true)、`cosid.jdbc.enabled`(Spring Data JDBC,默认 false);
   生成计数的开关是 `cosid.metrics.generated.enabled`(默认 false)。

@@ -510,7 +510,7 @@ Function<String, Optional<IdGenerator>> generators();   // 解析 Custom 的引�
 | PR3 `feat(core)!: named machines and slot offset` | §2.1–2.4 的 core 部分;`Leased.slotOffset` 与 §2.5.1(SPI 参数、各后端元数据、remote 协议、TCK、06/08);`CosIdRuntime.slot(name)/machines()/text(name)` | PR2 | 已合入 #1374(`a6e91a88`) |
 | PR4 `feat(spring)!: freeze the configuration` | §1.2、§3、§5/§6 的 Spring 键、§7 的 R1-spring-03/05/06 与 `metrics.generated.enabled`、§2.6 的 `cosid.machines` 与指标/健康检查 | PR3 | 已合入 #1375(`8144607a`) |
 | PR5 `feat(migration): named machine for cosid.generator.namespace` | §1.4、§2.7;09 同步 | PR4 | 已合入 #1376(`385d363e`) |
-| PR6 `docs: API freeze` | §9(中英文);11 的新行与测试链接 | PR5 | 本 PR |
+| PR6 `docs: API freeze` | §9(中英文);11 的新行与测试链接 | PR5 | 已合入 #1377 |
 
 PR4 偏大时可拆成 4a(D36/D38/R1-core-02/03 的键与 R1-spring-03/05/06)与 4b(`cosid.machines`、指标与健康检查)。WP-store-contract 可在 PR1 之后与 PR2–PR5 交替进行(只依赖 `StoreConfig` builder)。
 
@@ -518,9 +518,9 @@ PR4 偏大时可拆成 4a(D36/D38/R1-core-02/03 的键与 R1-spring-03/05/06)与
 
 | 编号 | 决策 | 状态 |
 |---|---|---|
-| D36(补充) | cosid80 的 `epoch`/`unit` 固定(Unix、毫秒),设置即报错;Spring 的 `layout` 默认值按策略;radix 的 `width`/`pad-start` 在 cosid80 上报错;迁移 `config` 写出 4.x 位宽、阈值与 `pad-start` | 待确认 |
-| D37(补充) | 一个运行时内各 machine 的有效命名空间两两不同;machine 名 `default` 保留;只启动被引用的 machine;串行启动、逆序释放,各 machine 按自己的生成器取 `lastIssued`;指标加 `machine` 标签,健康检查按 machine 汇总;`Leased.slotOffset`(默认 0,节点号 = offset + slot,`offset + 2^bits ≤ 2^nodeBits`,记入命名空间元数据 `{limit, tolerance, slotOffset}`,不一致即拒绝,RC 前随 PR3 实现);迁移把 `cosid.generator.namespace` 写成命名 machine `generator`(`bits: 10`,`slot-offset` 默认 `2^nodeBits − 2^bits`,即 5.0 槽位放在节点空间顶端,`plan` 报告并记录 headroom `offset − (M + 1)`),共享命名空间单独迁移一次,默认滚动迁移(4.x 与 5.0 共存),可选一次性切换(offset 0) | 已定(协调会话 2026-10-28) |
-| D38(补充) | 解析在自动配置中完成,应用名同样校验命名空间语法 | 待确认 |
+| D36(补充) | cosid80 的 `epoch`/`unit` 固定(Unix、毫秒),设置即报错;Spring 的 `layout` 默认值按策略;radix 的 `width`/`pad-start` 在 cosid80 上报错;迁移 `config` 写出 4.x 位宽、阈值与 `pad-start` | 已定 |
+| D37(补充) | 一个运行时内各 machine 的有效命名空间两两不同;machine 名 `default` 保留;只启动被引用的 machine;串行启动、逆序释放,各 machine 按自己的生成器取 `lastIssued`;指标加 `machine` 标签,健康检查按 machine 汇总;`Leased.slotOffset`(默认 0,节点号 = offset + slot,`offset + 2^bits ≤ 2^nodeBits`,记入命名空间元数据 `{limit, tolerance, slotOffset}`,不一致即拒绝,RC 前随 PR3 实现);迁移把 `cosid.generator.namespace` 写成命名 machine `generator`(`bits: 10`,`slot-offset` 默认 `2^nodeBits − 2^bits`,即 5.0 槽位放在节点空间顶端,`plan` 报告并记录 headroom `offset − (M + 1)`),共享命名空间单独迁移一次,默认滚动迁移(4.x 与 5.0 共存),可选一次性切换(offset 0) | 已定 |
+| D38(补充) | 解析在自动配置中完成,应用名同样校验命名空间语法 | 已定 |
 | D39 | 公开值类型的演进:封闭的值(`Range`、`IdParts`、`GroupedId`、`Owner`、`Layout`、`ClockRegressionPolicy`、codec 规格、`Exhausted`、`Disabled`)保留 record;配置与 SPI 值类型改为 final class + builder,GA 后只往 builder 加有默认值的字段;`CosIdProperties` 不属于 API 承诺 | 已定(按推荐,协调会话 2026-10-28) |
 | D40 | sealed 规格接口(`GeneratorSpec`、`MachineSpec`、`CodecSpec`、`PartsCodecSpec`、`GroupedCodecSpec`)次版本可加变体,javadoc 要求 `switch` 保留 `default`;`AcquireResult` 封闭 | 已定(按推荐,协调会话 2026-10-28) |
 | D41 | `GeneratorSpec.Custom`(按名,Spring Bean)与 `Instance`(实例)覆盖 4.x `IdGeneratorProvider.set`;运行时不拥有其生命周期 | 已定(按推荐,协调会话 2026-10-28) |

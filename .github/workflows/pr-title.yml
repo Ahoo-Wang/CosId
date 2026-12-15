@@ -16,8 +16,8 @@
 # the release notes labels, see .github/workflows/labeler.yml.
 name: Pull Request Title
 on:
-  pull_request_target:
-    types: [ opened, edited, synchronize, reopened ]
+  pull_request:
+    types: [ opened, edited, synchronize, reopened, ready_for_review ]
 
 permissions:
   pull-requests: read

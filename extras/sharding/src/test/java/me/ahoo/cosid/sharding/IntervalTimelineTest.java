@@ -101,7 +101,10 @@ class IntervalTimelineTest {
             arguments(ShardingRange.lessThan(LocalDateTime.of(2021, 5, 5, 0, 0)), new ExactCollection<>("table_202101", "table_202102", "table_202103", "table_202104", "table_202105")),
             arguments(ShardingRange.atMost(LocalDateTime.of(2021, 5, 5, 0, 0)), new ExactCollection<>("table_202101", "table_202102", "table_202103", "table_202104", "table_202105")),
             arguments(ShardingRange.open(LOWER_DATE_TIME.minusMonths(2), LOWER_DATE_TIME.minusMonths(1)), ExactCollection.empty()),
-            arguments(ShardingRange.open(UPPER_DATE_TIME.plusMonths(1), UPPER_DATE_TIME.plusMonths(2)), ExactCollection.empty())
+            arguments(ShardingRange.open(UPPER_DATE_TIME.plusMonths(1), UPPER_DATE_TIME.plusMonths(2)), ExactCollection.empty()),
+            arguments(ShardingRange.closedOpen(LocalDateTime.of(2021, 5, 10, 0, 0), LocalDateTime.of(2021, 5, 10, 0, 0)), ExactCollection.empty()),
+            arguments(ShardingRange.closedOpen(LocalDateTime.of(2021, 5, 1, 0, 0), LocalDateTime.of(2021, 5, 1, 0, 0)), ExactCollection.empty()),
+            arguments(ShardingRange.openClosed(LocalDateTime.of(2021, 5, 1, 0, 0), LocalDateTime.of(2021, 5, 1, 0, 0)), ExactCollection.empty())
         );
     }
 

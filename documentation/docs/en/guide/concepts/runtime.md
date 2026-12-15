@@ -88,6 +88,7 @@ before `start` (in Spring: a `RuntimeSpecCustomizer` bean).
 ```java
 public interface StoreProvider {
     String type();                       // "jdbc", "redis", "mongo", "zookeeper", "remote" or your own
+    default Set<String> options() { return Set.of(); }   // option keys this provider reads; unknown keys fail start
     Store open(StoreConfig config);
 }
 public interface Store extends AutoCloseable {

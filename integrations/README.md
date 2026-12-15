@@ -14,8 +14,10 @@ sets up each module on the classpath from the context's `CosIdRuntime`.
 | `cosid-flowable` (`flowable/`, tested 8.0) | `FlowableIdGenerator` | `cosid.flowable.enabled` (default `true`), `cosid.flowable.generator-name` |
 | `cosid-axon` (`axon/`, Axon 4, tested 4.13) | `CosIdIdentifierFactory` (`META-INF/services`) | binds the runtime, `cosid.axon.generator-name` |
 
-Text ids come from the named generator whatever its strategy: a `long` generator through its codec, the 80-bit CosId
-through its `PartsCodec`, a periodic segment through its `GroupedCodec`. Without a Spring name, Activiti, Flowable and
+Text ids come from the named generator whatever its strategy (`CosIdRuntime.text(name)`): a `long` generator through
+its codec, the 80-bit CosId through its `PartsCodec`, a periodic segment through its `GroupedCodec`, or `uuidv7` in its
+canonical 36-character form (`IdFiller` and `CosIdBeforeConvertCallback` also fill `java.util.UUID` fields from a
+`uuidv7` generator). Without a Spring name, Activiti, Flowable and
 Axon take the generator from the system property `cosid.activiti`, `cosid.flowable` or `cosid.axon`, else `default`.
 
 `cosid-activiti` depends on MyBatis 3.5.19 itself: Activiti 7.0.0.SR1, the latest Activiti, brings MyBatis 3.4.2,

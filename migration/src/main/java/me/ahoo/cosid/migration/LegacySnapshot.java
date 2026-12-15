@@ -114,6 +114,9 @@ record LegacySnapshot(Map<Key, Long> segments, Map<String, String> machines, lon
                 }
             });
             for (String problem : snapshot.unrecognized()) {
+                if (problemOwnedByAnother(ns, problem, namespaces)) {
+                    continue;
+                }
                 unrecognized.add(problem);
                 int colon = problem.indexOf(": ");
                 unmapped.add(colon < 0 ? problem : problem.substring(0, colon));
@@ -124,7 +127,7 @@ record LegacySnapshot(Map<Key, Long> segments, Map<String, String> machines, lon
             maxMachineIds.put(ns, machineSnapshot.maxMachineId());
             if (machinesFrom != segmentsFrom) {
                 for (String problem : machineSnapshot.unrecognized()) {
-                    if (!snapshot.unrecognized().contains(problem)) {
+                    if (!problemOwnedByAnother(ns, problem, namespaces) && !snapshot.unrecognized().contains(problem)) {
                         unrecognized.add(problem);
                         int colon = problem.indexOf(": ");
                         unmapped.add(colon < 0 ? problem : problem.substring(0, colon));
@@ -138,6 +141,30 @@ record LegacySnapshot(Map<Key, Long> segments, Map<String, String> machines, lon
     private static boolean ownedByAnother(String namespace, String name, Set<String> namespaces) {
         for (String other : namespaces) {
             if (!other.equals(namespace) && other.startsWith(namespace + ".") && name.startsWith(other.substring(namespace.length() + 1) + ".")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean problemOwnedByAnother(String namespace, String problem, Set<String> namespaces) {
+        int colon = problem.indexOf(": ");
+        String raw = colon < 0 ? problem : problem.substring(0, colon);
+        String candidate;
+        if (raw.startsWith("cosid:{") && raw.endsWith("}.adder")) {
+            candidate = raw.substring("cosid:{".length(), raw.length() - "}.adder".length());
+        } else if (raw.startsWith("/cosid/")) {
+            String zk = raw.substring("/cosid/".length());
+            if (zk.indexOf('/') >= 0) {
+                return false;
+            }
+            candidate = zk;
+        } else {
+            candidate = raw;
+        }
+        for (String other : namespaces) {
+            if (!other.equals(namespace) && other.startsWith(namespace + ".")
+                && (candidate.equals(other) || candidate.startsWith(other + "."))) {
                 return true;
             }
         }

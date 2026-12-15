@@ -149,8 +149,37 @@ class PeriodPatternTest {
         assertRefused(Period.YEAR, "'year'", "does not tell a whole YEAR period");
         assertRefused(Period.YEAR_MONTH_DAY, "yyMMdd{", "is not a date pattern");
         assertRefused(Period.YEAR_MONTH_DAY, "", "pattern must not be empty");
+        assertRefused(Period.YEAR_MONTH_DAY, "yyyy-MM-dd['x']", "must not contain optional sections");
+        assertRefused(Period.YEAR_MONTH_DAY, "[yyyy-MM-dd]", "must not contain optional sections");
+        assertRefused(Period.YEAR_MONTH_DAY, "yyyy''[MM]dd", "must not contain optional sections");
+        assertRefused(Period.YEAR_MONTH_DAY, "yyyy-MM-dd]", "must not contain optional sections");
         assertThrows(NullPointerException.class, () -> GroupedCodec.datePrefix(Period.YEAR, null, "-", DECIMAL, FIRST));
         assertThrows(NullPointerException.class, () -> GroupedCodec.datePrefix(null, "yy", "-", DECIMAL, FIRST));
+    }
+
+    @Test
+    void quotedBracketsAreAcceptedAsLiterals() {
+        GroupedCodec codec = GroupedCodec.datePrefix(Period.YEAR_MONTH_DAY, "'['yyyy-MM-dd']'", "-", DECIMAL, FIRST);
+        assertThat(codec.encode(new GroupedId("20261124", 7)), is("[2026-11-24]-7"));
+        assertThat(codec.decode("[2026-11-24]-7"), is(new GroupedId("20261124", 7)));
+        GroupedCodec escapedQuote = GroupedCodec.datePrefix(Period.YEAR, "'''['yyyy']'''", "-", DECIMAL, FIRST);
+        assertThat(escapedQuote.encode(new GroupedId("2026", 3)), is("'[2026]'-3"));
+        assertThat(escapedQuote.decode("'[2026]'-3"), is(new GroupedId("2026", 3)));
+    }
+
+    @Test
+    void variableWidthYearPatternHandlesThreeDigitYear() {
+        assertThat(PeriodPattern.of(Period.YEAR_MONTH_DAY, "y-MM-dd").fixedLength(), is(-1));
+        assertThat(PeriodPattern.of(Period.YEAR_MONTH_DAY, "yyy-MM-dd").fixedLength(), is(-1));
+        assertThat(PeriodPattern.of(Period.YEAR_MONTH_DAY, "yyyy-MM-dd").fixedLength(), is(10));
+        assertThat(PeriodPattern.of(Period.YEAR_MONTH_DAY, "yyMMdd").fixedLength(), is(6));
+        GroupedCodec codec = GroupedCodec.datePrefix(Period.YEAR_MONTH_DAY, "y-MM-dd", "-", DECIMAL, FIRST);
+        assertThat(codec.encode(new GroupedId("09990101", 42)), is("999-01-01-42"));
+        assertThat(codec.decode("999-01-01-42"), is(new GroupedId("09990101", 42)));
+        assertThat(codec.encode(new GroupedId("20261124", 42)), is("2026-11-24-42"));
+        assertThat(codec.decode("2026-11-24-42"), is(new GroupedId("20261124", 42)));
+        assertThrows(UnsupportedOperationException.class,
+            () -> GroupedCodec.datePrefix(Period.YEAR_MONTH_DAY, "y-MM-dd", "", DECIMAL, FIRST).decode("999-01-0142"));
     }
 
     @Test

@@ -35,6 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Properties;
 
 /**
@@ -66,8 +67,12 @@ public final class SpringDataRedisScripts implements RedisScripts {
      * @param wait    {@code auto}, {@code off} or the replica count
      */
     public SpringDataRedisScripts(RedisConnectionFactory factory, Duration timeout, String wait) {
-        this.factory = factory;
-        this.timeout = timeout;
+        this.factory = Objects.requireNonNull(factory, "factory");
+        this.timeout = Objects.requireNonNull(timeout, "timeout");
+        if (timeout.isNegative() || timeout.isZero()) {
+            throw new IllegalArgumentException("timeout must be positive: " + timeout);
+        }
+        Objects.requireNonNull(wait, "wait");
         this.wait = wait.trim().toLowerCase(Locale.ROOT);
         if (!"auto".equals(this.wait) && !"off".equals(this.wait)) {
             try {

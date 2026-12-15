@@ -804,13 +804,13 @@ public final class ConfigConverter {
         String patternLine = null;
         if (period != null) {
             periodText = periodText(config, prefix + ".converter");
-            String pattern = config.get(prefix + ".group.pattern");
+            String pattern = config.text(prefix + ".group.pattern");
             String presetPattern = switch (period) {
                 case "YEAR" -> "yyyy";
                 case "YEAR_MONTH" -> "yyyyMM";
                 default -> "yyyyMMdd";
             };
-            if (pattern != null && !pattern.equals(presetPattern)) {
+            if (pattern != null && !pattern.isEmpty() && !pattern.equals(presetPattern)) {
                 patternLine = prefix + ".group.pattern = " + pattern + ": 5.0 period keys are " + presetPattern + "; plan reformats the 4.x keys";
                 if (config.bool(prefix + ".converter.group-prefix.enabled", false)) {
                     // D51: the store keys take the preset, the text keeps the 4.x key (#1501).

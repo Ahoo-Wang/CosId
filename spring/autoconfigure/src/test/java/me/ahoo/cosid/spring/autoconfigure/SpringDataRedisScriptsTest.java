@@ -82,6 +82,13 @@ class SpringDataRedisScriptsTest {
 
     @Test
     void rejectsAnInvalidWait() {
+        assertThrows(NullPointerException.class, () -> new SpringDataRedisScripts(null, Duration.ofSeconds(1), "off"));
+        assertThrows(NullPointerException.class, () -> new SpringDataRedisScripts(FACTORY, null, "off"));
+        assertThrows(NullPointerException.class, () -> new SpringDataRedisScripts(FACTORY, Duration.ofSeconds(1), null));
+        assertThat(assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(FACTORY, Duration.ZERO, "off")).getMessage(),
+            containsString("timeout must be positive"));
+        assertThat(assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(FACTORY, Duration.ofMillis(-1), "off")).getMessage(),
+            containsString("timeout must be positive"));
         assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(FACTORY, Duration.ofSeconds(1), "sometimes"));
         assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(FACTORY, Duration.ofSeconds(1), "-1"));
         new SpringDataRedisScripts(FACTORY, Duration.ofSeconds(1), " OFF ");

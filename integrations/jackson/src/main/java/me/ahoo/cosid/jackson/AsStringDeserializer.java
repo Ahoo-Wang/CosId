@@ -56,6 +56,9 @@ public class AsStringDeserializer extends ValueDeserializer<Long> {
     public ValueDeserializer<?> createContextual(DeserializationContext ctxt, BeanProperty property) {
         AsString asString = property == null ? null : property.getAnnotation(AsString.class);
         if (asString == null) {
+            if (property != null && property.getType().isPrimitive() && !primitive) {
+                return new AsStringDeserializer(generators, codec, true);
+            }
             return this;
         }
         try {

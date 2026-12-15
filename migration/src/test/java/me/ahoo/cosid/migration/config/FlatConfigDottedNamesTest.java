@@ -271,6 +271,39 @@ class FlatConfigDottedNamesTest {
     }
 
     @Test
+    void bracketedAllDigitMapKeyIsEntryNameNotListIndex(@TempDir Path dir) throws IOException {
+        assertThat(FlatConfig.canonical("cosid.segment.provider.[123].step"), is("cosid.segment.provider.123.step"));
+        assertThat(FlatConfig.canonical("cosid.segment.provider[123].step"), is("cosid.segment.provider.123.step"));
+        assertThat(FlatConfig.canonical("cosid.snowflake.provider.[0].epoch"), is("cosid.snowflake.provider.0.epoch"));
+        assertThat(FlatConfig.canonical("cosid.generators.[42].step"), is("cosid.generators.42.step"));
+        assertThat(FlatConfig.canonical("cosid.stores.[1].type"), is("cosid.stores.1.type"));
+        assertThat(FlatConfig.canonical("cosid.foo[0].bar"), is("cosid.foo[0].bar"));
+
+        Path properties = dir.resolve("numeric-name.properties");
+        Files.writeString(properties, """
+            cosid.segment.enabled=true
+            cosid.segment.share.enabled=false
+            cosid.segment.provider.[123].step=50
+            """);
+        FlatConfig fromProps = FlatConfig.load(properties);
+        assertThat(fromProps.names("cosid.segment.provider"), is(Set.of("123")));
+        Legacy4x legacyProps = new Legacy4x(fromProps);
+        assertThat(legacyProps.segments().keySet(), is(Set.of("123")));
+        assertThat(fromProps.number(legacyProps.segments().get("123") + ".step", 10), is(50L));
+
+        FlatConfig fromYaml = FlatConfig.ofYaml("""
+            cosid:
+              segment:
+                enabled: true
+                share: { enabled: false }
+                provider:
+                  "[123]": { step: 75 }
+            """);
+        assertThat(fromYaml.names("cosid.segment.provider"), is(Set.of("123")));
+        assertThat(fromYaml.number(new Legacy4x(fromYaml).segments().get("123") + ".step", 10), is(75L));
+    }
+
+    @Test
     void capitalisedYamlKeysStillBracketTheDottedName() {
         // Spring's relaxed binding accepts `Segment:`/`Provider:`; the flatten wrap must too.
         FlatConfig config = FlatConfig.ofYaml("""

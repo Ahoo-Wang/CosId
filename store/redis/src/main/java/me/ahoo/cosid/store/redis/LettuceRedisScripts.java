@@ -147,7 +147,7 @@ public final class LettuceRedisScripts implements RedisScripts {
             public Target redirected(Redirect redirect) {
                 if (!redirect.ask()) {
                     // The slot moved for good: later calls find its node in the refreshed topology.
-                    refreshTopology.run();
+                    refresh(refreshTopology);
                 }
                 StatefulRedisConnection<String, String> nodeConnection = connection.getConnection(redirect.host(), redirect.port());
                 return new Target(nodeConnection.async(), nodeConnection.async(), redirect.ask());

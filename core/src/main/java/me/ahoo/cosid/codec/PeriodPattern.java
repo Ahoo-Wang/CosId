@@ -62,6 +62,9 @@ final class PeriodPattern {
         if (pattern.isEmpty()) {
             throw new IllegalArgumentException("pattern must not be empty");
         }
+        if (hasOptionalSection(pattern)) {
+            throw new IllegalArgumentException("[" + pattern + "] must not contain optional sections");
+        }
         DateTimeFormatter formatter;
         try {
             formatter = DateTimeFormatter.ofPattern(proleptic(pattern), Locale.ROOT).withResolverStyle(ResolverStyle.STRICT);
@@ -83,6 +86,10 @@ final class PeriodPattern {
                 length = text.length();
             }
         }
+        // Probe a 3-digit year for length only (yy only round-trips 2000..2099, yet has fixed length 2).
+        if (fixed && write(preset, pattern, formatter, preset.dateOf(LocalDate.of(999, 1, 1))).length() != length) {
+            fixed = false;
+        }
         return new PeriodPattern(preset, pattern, formatter, fixed ? length : -1);
     }
 
@@ -100,6 +107,20 @@ final class PeriodPattern {
         } catch (DateTimeException e) {
             throw new IllegalArgumentException("[" + pattern + "] does not tell a whole " + period.name() + " period: " + e.getMessage(), e);
         }
+    }
+
+    /** Whether {@code pattern} contains an unquoted {@code [} or {@code ]} optional-section delimiter. */
+    private static boolean hasOptionalSection(String pattern) {
+        boolean quoted = false;
+        for (int i = 0; i < pattern.length(); i++) {
+            char c = pattern.charAt(i);
+            if (c == '\'') {
+                quoted = !quoted;
+            } else if (!quoted && (c == '[' || c == ']')) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** {@code y} (year of era, which strict resolving leaves alone without an era) as {@code u}, outside quoted text. */

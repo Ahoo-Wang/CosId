@@ -197,7 +197,7 @@ public final class FlatConfig {
                         canonical.append('.');
                     }
                     canonical.append(part);
-                } else if (inner.isEmpty() || inner.chars().allMatch(Character::isDigit)) {
+                } else if (inner.isEmpty() || (inner.chars().allMatch(Character::isDigit) && !MAP_PARENTS.contains(parent))) {
                     // A list index, or empty brackets: attached to the previous part, as written.
                     canonical.append(part);
                 } else {

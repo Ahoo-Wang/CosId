@@ -149,6 +149,53 @@ class ConfigFidelityTest {
             containsString("does not tell a whole YEAR_MONTH_DAY period"), containsString("so grouped string ids now carry the yyyyMMdd prefix"))));
     }
 
+    // DELTA-01: empty group.pattern falls back to the preset; whitespace-padded group.pattern is kept verbatim.
+    @Test
+    void emptyAndWhitespaceGroupPatternsFollowLegacy4x() throws IOException {
+        String yaml = """
+            cosid:
+              segment:
+                enabled: true
+                share: { enabled: false }
+                provider:
+                  empty_pat:
+                    group: { by: year_month_day, pattern: "" }
+                    converter: { type: to_string, group-prefix: { enabled: true } }
+                  spaced_pat:
+                    group: { by: year_month_day, pattern: " yyMMdd " }
+                    converter: { type: to_string, group-prefix: { enabled: true } }
+            """;
+        ConfigConverter.Conversion conversion = convert(yaml);
+        RuntimeSpec spec = spec(conversion);
+        assertThat(((GeneratorSpec.PeriodicSegment) spec.generators().get("empty_pat")).codec(),
+            is(new GroupedCodecSpec.DatePrefix("-", List.of())));
+        assertThat(conversion.report(), not(hasItem(containsString("empty_pat.group.pattern"))));
+        assertThat(((GeneratorSpec.PeriodicSegment) spec.generators().get("spaced_pat")).codec(),
+            is(new GroupedCodecSpec.FormattedDatePrefix(" yyMMdd ", "-", List.of())));
+        assertThat(conversion.report(), hasItem(containsString("spaced_pat.group.pattern =  yyMMdd ")));
+
+        Path properties = dir.resolve("group-pattern.properties");
+        Files.writeString(properties, """
+            cosid.segment.enabled=true
+            cosid.segment.share.enabled=false
+            cosid.segment.provider.empty_prop.group.by=year_month_day
+            cosid.segment.provider.empty_prop.group.pattern=
+            cosid.segment.provider.empty_prop.converter.type=to_string
+            cosid.segment.provider.empty_prop.converter.group-prefix.enabled=true
+            cosid.segment.provider.spaced_prop.group.by=year_month_day
+            cosid.segment.provider.spaced_prop.group.pattern=\\u0020yyMMdd\\u0020
+            cosid.segment.provider.spaced_prop.converter.type=to_string
+            cosid.segment.provider.spaced_prop.converter.group-prefix.enabled=true
+            """);
+        ConfigConverter.Conversion propConversion = new ConfigConverter(UTC).convert(FlatConfig.load(properties), null);
+        RuntimeSpec propSpec = spec(propConversion);
+        assertThat(((GeneratorSpec.PeriodicSegment) propSpec.generators().get("empty_prop")).codec(),
+            is(new GroupedCodecSpec.DatePrefix("-", List.of())));
+        assertThat(propConversion.report(), not(hasItem(containsString("empty_prop.group.pattern"))));
+        assertThat(((GeneratorSpec.PeriodicSegment) propSpec.generators().get("spaced_prop")).codec(),
+            is(new GroupedCodecSpec.FormattedDatePrefix(" yyMMdd ", "-", List.of())));
+    }
+
     // #1468: Spring reads on, yes and 1 as true; a value that is no boolean is an error, never false.
     @Test
     void booleansReadAsSpringReadsThem() {

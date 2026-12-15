@@ -13,7 +13,10 @@
 
 package me.ahoo.cosid.spring.autoconfigure;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.connection.RedisConnection;
@@ -74,5 +77,21 @@ class SpringDataRedisScriptsWaitTest {
     void wholeMillisecondsAreUnchanged() {
         assertEquals(List.of("WAIT 1 1"), waits(Duration.ofMillis(1)));
         assertEquals(List.of("WAIT 1 5000"), waits(Duration.ofSeconds(5)));
+    }
+
+    @Test
+    void rejectsNullArgumentsAndNonPositiveTimeout() {
+        RedisConnectionFactory factory = (RedisConnectionFactory) Proxy.newProxyInstance(
+            SpringDataRedisScriptsWaitTest.class.getClassLoader(), new Class<?>[] {RedisConnectionFactory.class}, (proxy, method, args) -> null);
+        assertThrows(NullPointerException.class, () -> new SpringDataRedisScripts(null, Duration.ofSeconds(1), "off"));
+        assertThrows(NullPointerException.class, () -> new SpringDataRedisScripts(factory, null, "off"));
+        assertThrows(NullPointerException.class, () -> new SpringDataRedisScripts(factory, Duration.ofSeconds(1), null));
+        assertThat(assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(factory, Duration.ZERO, "off")).getMessage(),
+            containsString("timeout must be positive"));
+        assertThat(assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(factory, Duration.ofMillis(-1), "off")).getMessage(),
+            containsString("timeout must be positive"));
+        assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(factory, Duration.ofSeconds(1), "sometimes"));
+        assertThrows(IllegalArgumentException.class, () -> new SpringDataRedisScripts(factory, Duration.ofSeconds(1), "-1"));
+        new SpringDataRedisScripts(factory, Duration.ofSeconds(1), " OFF ");
     }
 }

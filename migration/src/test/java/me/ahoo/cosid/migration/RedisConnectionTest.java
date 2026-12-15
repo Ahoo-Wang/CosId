@@ -16,21 +16,27 @@ package me.ahoo.cosid.migration;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import me.ahoo.cosid.migration.source.RedisSource;
 import me.ahoo.cosid.migration.target.RedisTarget;
 
+import io.lettuce.core.RedisURI;
+import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.sync.RedisCommands;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.cluster.api.sync.RedisClusterCommands;
 import io.lettuce.core.cluster.models.partitions.Partitions;
+import io.lettuce.core.cluster.models.partitions.RedisClusterNode;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.IntStream;
 
 class RedisConnectionTest {
     @Test
@@ -128,6 +134,39 @@ class RedisConnectionTest {
         IllegalStateException unmapped = assertThrows(IllegalStateException.class,
             () -> RedisConnection.clusterNode(emptyCluster, "cosid:{app}:slot"));
         assertThat(unmapped.getMessage(), containsString("No Redis Cluster node serves the key"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void clusterNodeResolvesSlotOwnerAndCloseSwallowsErrors() {
+        Partitions partitions = new Partitions();
+        partitions.reload(List.of(new RedisClusterNode(RedisURI.create("127.0.0.1", 7000), "node-1", true, null, 0, 0, 0,
+            IntStream.range(0, 16384).boxed().toList(), EnumSet.of(RedisClusterNode.NodeFlag.UPSTREAM))));
+        RedisCommands<String, String> sync = (RedisCommands<String, String>) Proxy.newProxyInstance(RedisCommands.class.getClassLoader(),
+            new Class<?>[]{RedisCommands.class}, (proxy, method, args) -> null);
+        StatefulRedisConnection<String, String> nodeConnection = (StatefulRedisConnection<String, String>) Proxy.newProxyInstance(
+            StatefulRedisConnection.class.getClassLoader(), new Class<?>[]{StatefulRedisConnection.class},
+            (proxy, method, args) -> "sync".equals(method.getName()) ? sync : null);
+        StatefulRedisClusterConnection<String, String> cluster = (StatefulRedisClusterConnection<String, String>) Proxy.newProxyInstance(
+            StatefulRedisClusterConnection.class.getClassLoader(), new Class<?>[]{StatefulRedisClusterConnection.class}, (proxy, method, args) -> switch (method.getName()) {
+                case "getPartitions" -> partitions;
+                case "getConnection" -> "node-1".equals(args[0]) ? nodeConnection : null;
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
+        assertThat(RedisConnection.clusterNode(cluster, "cosid:{app}:slot"), sameInstance(sync));
+
+        AtomicInteger closed = new AtomicInteger();
+        RedisConnection connection = new RedisConnection(() -> {
+            closed.incrementAndGet();
+            throw new IllegalStateException("client close error");
+        }, () -> {
+            closed.incrementAndGet();
+            throw new IllegalStateException("connection close error");
+        }, sync, true, key -> sync);
+        assertThat(connection.commands(), sameInstance(sync));
+        assertThat(connection.cluster(), is(true));
+        connection.close();
+        assertThat("both connection and client close run even when throwing", closed.get(), is(2));
     }
 
     @SuppressWarnings("unchecked")

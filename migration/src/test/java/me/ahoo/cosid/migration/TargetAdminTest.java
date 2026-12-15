@@ -15,6 +15,7 @@ package me.ahoo.cosid.migration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.greaterThanOrEqualTo;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -33,6 +34,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Optional;
@@ -146,6 +148,39 @@ class TargetAdminTest {
                 Duration.ofSeconds(30), Duration.ofSeconds(1), 0, OptionalInt.of(2));
             assertThat(acquired.lease().slot(), is(2));
             assertThat(acquired.lease().floor(), greaterThanOrEqualTo(w));
+        }
+    }
+
+    @Test
+    void zookeeperEdgePathsForRangesAndNamespaceMetadata() throws Exception {
+        TestBackend.Store store = TestBackend.ZOOKEEPER.store();
+        String ns = namespace();
+        String alphaNs = namespace();
+        try (CuratorFramework client = Zookeeper.open(store.location())) {
+            client.create().creatingParentsIfNeeded().forPath("/cosid/range/" + ns + "/empty", new byte[0]);
+            client.create().creatingParentsIfNeeded().forPath("/cosid/range/" + ns + "/parent", "10:sealed".getBytes(StandardCharsets.US_ASCII));
+            client.create().creatingParentsIfNeeded().forPath("/cosid/range/" + ns + "/parent/child", "5".getBytes(StandardCharsets.US_ASCII));
+            client.create().creatingParentsIfNeeded().forPath("/cosid/slot/" + ns, new byte[0]);
+            client.create().creatingParentsIfNeeded().forPath("/cosid/slot/" + alphaNs, "limit=4\ntolerance=1000\n".getBytes(StandardCharsets.US_ASCII));
+        }
+        try (TargetAdmin admin = Targets.open(store.location())) {
+            assertThat(admin.readOnlyNow().isEmpty(), is(true));
+            assertThat(admin.ranges(ns + "/missing/"), empty());
+            assertThat(admin.range(ns + "/empty"), is(Optional.empty()));
+            assertThat(admin.delete(ns + "/empty"), is(false));
+            assertThat(admin.raise(ns + "/empty", 50), is(new RangeState(ns + "/empty", 50, false)));
+            assertThat("sealed range with child cannot be deleted", admin.delete(ns + "/parent"), is(false));
+
+            assertThat(admin.namespace(ns), is(Optional.empty()));
+            long w = admin.now() + 5_000;
+            NamespaceState prepared = admin.prepare(ns, 4, 1000, 0, w);
+            assertThat(prepared.slots(), is(4));
+            assertThat(prepared.minNextFloor(), greaterThanOrEqualTo(w));
+
+            NamespaceState alpha = admin.namespace(alphaNs).orElseThrow();
+            assertThat(alpha.limit(), is(4));
+            assertThat(alpha.toleranceMillis(), is(1000L));
+            assertThat(alpha.slotOffset(), is(0));
         }
     }
 }

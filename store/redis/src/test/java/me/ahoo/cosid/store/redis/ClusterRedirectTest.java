@@ -145,6 +145,21 @@ class ClusterRedirectTest {
     }
 
     @Test
+    void aFailedTopologyRefreshDoesNotAbortAMovedRedirect() {
+        Node old = new Node("old", 7000, redirecting("MOVED 1234 127.0.0.1:7001"));
+        Node moved = new Node("new", 7001, serving());
+        AtomicInteger refreshes = new AtomicInteger();
+        LettuceRedisScripts scripts = LettuceRedisScripts.of(cluster(old, moved), Duration.ofSeconds(1), 1, () -> {
+            refreshes.incrementAndGet();
+            throw new RedisConnectionException("transient topology refresh failure");
+        });
+        assertEquals(REPLY, eval(scripts));
+        assertEquals(List.of("evalsha"), old.commands);
+        assertEquals(List.of("evalsha", "waitForReplication"), moved.commands);
+        assertEquals(1, refreshes.get());
+    }
+
+    @Test
     void aMigratingSlotRunsOnceOnItsTargetAfterAsking() {
         Node source = new Node("source", 7000, redirecting("ASK 1234 127.0.0.1:7002"));
         Node target = new Node("target", 7002, serving());

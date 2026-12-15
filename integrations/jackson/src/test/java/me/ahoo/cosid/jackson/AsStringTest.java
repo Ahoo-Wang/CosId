@@ -36,6 +36,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.annotation.JsonDeserialize;
 import tools.jackson.databind.exc.InvalidDefinitionException;
 import tools.jackson.databind.exc.InvalidFormatException;
 import tools.jackson.databind.exc.MismatchedInputException;
@@ -248,6 +249,19 @@ class AsStringTest {
     public record PrimitiveRecord(@AsString long id) {
     }
 
+    public static class DirectPrimitive {
+        @JsonDeserialize(using = AsStringDeserializer.class)
+        public long id = 7;
+    }
+
+    public record DirectPrimitiveRecord(@JsonDeserialize(using = AsStringDeserializer.class) long id) {
+    }
+
+    public static class DirectBoxed {
+        @JsonDeserialize(using = AsStringDeserializer.class)
+        public Long id;
+    }
+
     // #1439: null and empty text for a long follow FAIL_ON_NULL_FOR_PRIMITIVES, as for a plain long.
     @Test
     void nullForALongFollowsTheNullPolicyOfPrimitives() {
@@ -255,6 +269,8 @@ class AsStringTest {
         for (String value : new String[] {"null", "\"\""}) {
             assertThat(lenient.readValue("{\"id\":" + value + "}", Primitive.class).id, is(0L));
             assertThat(lenient.readValue("{\"id\":" + value + "}", PrimitiveRecord.class).id(), is(0L));
+            assertThat(lenient.readValue("{\"id\":" + value + "}", DirectPrimitive.class).id, is(0L));
+            assertThat(lenient.readValue("{\"id\":" + value + "}", DirectPrimitiveRecord.class).id(), is(0L));
         }
         JsonMapper strict = mapper.rebuild().enable(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES).build();
         for (String value : new String[] {"null", "\"\""}) {
@@ -262,8 +278,16 @@ class AsStringTest {
                 () -> strict.readValue("{\"id\":" + value + "}", Primitive.class));
             assertThat(error.getMessage(), containsString("Cannot map `null` into type long"));
             assertThrows(MismatchedInputException.class, () -> strict.readValue("{\"id\":" + value + "}", PrimitiveRecord.class));
+            MismatchedInputException directError = assertThrows(MismatchedInputException.class,
+                () -> strict.readValue("{\"id\":" + value + "}", DirectPrimitive.class));
+            assertThat(directError.getMessage(), containsString("Cannot map `null` into type long"));
+            assertThrows(MismatchedInputException.class, () -> strict.readValue("{\"id\":" + value + "}", DirectPrimitiveRecord.class));
         }
         assertThat(strict.readValue("{\"id\":\"" + Radix.of(62, 11, true).encode(42) + "\"}", PrimitiveRecord.class).id(), is(42L));
+        assertThat(strict.readValue("{\"id\":\"42\"}", DirectPrimitive.class).id, is(42L));
+        assertThat(strict.readValue("{\"id\":\"42\"}", DirectPrimitiveRecord.class).id(), is(42L));
+        assertThat(strict.readValue("{\"id\":null}", DirectBoxed.class).id, nullValue());
+        assertThat(strict.readValue("{\"id\":\"\"}", DirectBoxed.class).id, nullValue());
         assertThat(strict.readValue("{\"text\":null}", Inline.class).text, nullValue());
         assertThat(strict.readValue("{\"text\":\"\"}", Inline.class).text, nullValue());
     }

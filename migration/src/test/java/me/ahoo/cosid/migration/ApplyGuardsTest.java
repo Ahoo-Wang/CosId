@@ -34,6 +34,7 @@ import me.ahoo.cosid.store.Store;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -638,5 +639,57 @@ class ApplyGuardsTest extends MigrationScenarioTest {
             null)));
         assertThrows(IllegalArgumentException.class, () -> migration().apply(new Migration.ApplyOptions(dir.resolve("plan.json"), true, Duration.ZERO, 0,
             Duration.ofMillis(-1), true, Migration.DEFAULT_SEAL_GAP, dir.resolve("apply-result.json"), Map.of(), Map.of(), layout(), null)));
+    }
+
+    @Test
+    void sealCheckpointHandlesMismatchResumeGrowthFallbackAndCorruption() throws IOException {
+        writer.segment(namespace, "order", 0, 10, 5);
+        writer.segment(namespace, "bill", 0, 10, 2);
+        plan(migration());
+        Path planPath = dir.resolve("plan.json");
+        Path resultPath = dir.resolve("apply-result.json");
+        Path sealsPath = Migration.sealsFile(resultPath);
+        String planSha = Json.sha256(planPath);
+
+        // 1. Mismatched checkpoint (wrong planSha256 / format / namespace) is ignored: segments seal normally.
+        Json.writeAtomic(sealsPath, new SealCheckpoint(SealCheckpoint.FORMAT, "other-plan-sha", namespace,
+            Map.of(namespace + ".order", new SealCheckpoint.Entry(namespace, "order", 1L, 1000L, 50L))));
+        ApplyResult first = migration().apply(new Migration.ApplyOptions(planPath, true, Duration.ZERO, 0, Duration.ZERO, true, 1_000L, resultPath,
+            Map.of(), Map.of(), layout(), null));
+        ApplyResult.SegmentResult orderResult = first.segments().stream().filter(s -> s.sourceName().equals("order")).findFirst().orElseThrow();
+        assertThat(orderResult.lastMaxId(), is(50L));
+        assertThat(orderResult.sealedAt(), is(1_050L));
+        assertThat(first.warnings(), not(hasItem(containsString("already sealed"))));
+
+        // 2. Deleting the sibling checkpoint falls back to apply-result.json and still skips re-sealing.
+        Files.delete(sealsPath);
+        ApplyResult fromResult = migration().apply(new Migration.ApplyOptions(planPath, true, Duration.ZERO, 0, Duration.ZERO, true, 1_000L, resultPath,
+            Map.of(), Map.of(), layout(), null));
+        assertThat(fromResult.warnings(), hasItem(containsString("already sealed")));
+        assertThat(fromResult.segments().stream().filter(s -> s.sourceName().equals("order")).findFirst().orElseThrow().sealedAt(), is(1_050L));
+
+        // 3. Resuming from checkpoint alone (without apply-result.json) recognizes sealed entries.
+        Files.delete(resultPath);
+        Json.writeAtomic(sealsPath, new SealCheckpoint(SealCheckpoint.FORMAT, planSha, namespace,
+            Map.of(namespace + ".order", new SealCheckpoint.Entry(namespace, "order", 50L, 1_000L, 1_050L))));
+        ApplyResult resumed = migration().apply(new Migration.ApplyOptions(planPath, true, Duration.ZERO, 0, Duration.ZERO, true, 1_000L, resultPath,
+            Map.of(), Map.of(), layout(), null));
+        assertThat(resumed.warnings(), hasItem(containsString("[" + namespace + ".order] was already sealed")));
+        assertThat(resumed.segments().stream().filter(s -> s.sourceName().equals("order")).findFirst().orElseThrow().sealedAt(), is(1_050L));
+
+        // 4. Segment advancing past its recorded sealedAt warns and re-seals from the higher value.
+        long grewTo = writer.segment(namespace, "order", 0, 10, 1);
+        assertThat(grewTo, is(1_060L));
+        ApplyResult resealed = migration().apply(new Migration.ApplyOptions(planPath, true, Duration.ZERO, 0, Duration.ZERO, true, 1_000L, resultPath,
+            Map.of(), Map.of(), layout(), null));
+        assertThat(resealed.warnings(), hasItem(containsString("grew from sealed value 1050 to 1060")));
+        ApplyResult.SegmentResult afterGrowth = resealed.segments().stream().filter(s -> s.sourceName().equals("order")).findFirst().orElseThrow();
+        assertThat(afterGrowth.lastMaxId(), is(1_060L));
+        assertThat(afterGrowth.sealedAt(), is(2_060L));
+
+        // 5. Corrupt checkpoint file fails fast instead of silently ignoring corruption.
+        Files.writeString(sealsPath, "{corrupt");
+        assertThrows(UncheckedIOException.class, () -> migration().apply(new Migration.ApplyOptions(planPath, true, Duration.ZERO, 0, Duration.ZERO,
+            true, 1_000L, resultPath, Map.of(), Map.of(), layout(), null)));
     }
 }

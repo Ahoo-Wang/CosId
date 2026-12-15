@@ -16,6 +16,7 @@ package me.ahoo.cosid.migration;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
@@ -90,6 +91,30 @@ class SourceEdgeTest {
             assertThat(snapshot.machines().get("__counter"), is("00000003"));
             assertThat(reader.seal(ns, "empty", 10), is(10L));
             assertThrows(IllegalStateException.class, () -> reader.seal(ns, "missing", 10));
+        }
+    }
+
+    @Test
+    void zookeeperNonMachineDirStableAndOverflow() throws Exception {
+        TestBackend.Store store = TestBackend.ZOOKEEPER.store();
+        String ns = namespace();
+        try (CuratorFramework client = Zookeeper.open(store.location())) {
+            client.create().creatingParentsIfNeeded().forPath("/cosid/" + ns + ".edge", ByteBuffer.allocate(8).putLong(Long.MAX_VALUE - 5).array());
+            client.create().creatingParentsIfNeeded().forPath("/cosid/" + ns + ".dir/other", new byte[0]);
+            client.create().creatingParentsIfNeeded().forPath("/cosid/" + ns + "/__stable/host-1", "9|1700000000000".getBytes(StandardCharsets.UTF_8));
+            client.create().creatingParentsIfNeeded().forPath("/cosid/" + ns + "/__counter", new byte[0]);
+        }
+        try (SourceReader reader = Sources.open(store.location())) {
+            assertThat(reader.readOnlyNow().isEmpty(), is(true));
+            assertThat(reader.now(), greaterThan(0L));
+            SourceSnapshot snapshot = reader.read(ns);
+            assertThat(snapshot.segments(), is(Map.of("edge", Long.MAX_VALUE - 5)));
+            assertThat(snapshot.unrecognized(), hasItem(containsString(".dir: not a segment counter")));
+            assertThat(snapshot.machines().get("__stable/host-1"), is("9|1700000000000"));
+            assertThat(snapshot.machines().get("__counter"), is(""));
+            assertThat("__stable does not raise maxMachineId", snapshot.maxMachineId(), is(-1));
+            IllegalStateException overflow = assertThrows(IllegalStateException.class, () -> reader.seal(ns, "edge", 100));
+            assertThat(overflow.getMessage(), containsString("overflows"));
         }
     }
 

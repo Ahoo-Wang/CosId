@@ -100,7 +100,7 @@ java -jar cosid-migration.jar apply --plan plan.json --confirm-stopped --layout-
 2. **Seal the sources** (on by default; `--no-seal-source` turns it off): each 4.x segment gets one atomic increment
    of `2^40` (`--seal-gap`; keep it the same across runs), and `lastMaxId` is read from the sealed value. A 4.x instance
    that was missed gets ranges far above 5.0's, and `verify` reports it.
-3. **Write the target**: it raises each 5.0 key to `next`, records `{limit, tolerance}`, and prepares every slot with
+3. **Write the target**: it raises each 5.0 key to `next`, records `{limit, tolerance, slotOffset}`, and prepares every slot with
    `next_floor = W`. The target only ever rises (`max(current, planned)`).
 
 On Redis, each of these writes (the seal, the raise, the slot preparation) waits for a replica when the written node
@@ -331,8 +331,7 @@ Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by s
      `--slot-offset 0` migrates it at once, every service sharing it stopped.
   2. Migrate each service as usual; its `apply` refuses until step 1 is done, and `config` writes
      `cosid.machines.generator` and `machine: generator` on its cosid80.
-  Every service sharing the namespace uses the same `bits`, `tolerance` and `slot-offset`. (5.0.0-alpha.1 refused such a
-  configuration.)
+  Every service sharing the namespace uses the same `bits`, `tolerance` and `slot-offset`.
 - **A snowflake in a namespace of its own migrates the same way.** A 4.x snowflake definition with a `namespace` other
   than `cosid.namespace` (`cosid.snowflake.provider.<name>.namespace`, or the share's) had its machine id distributed
   there, with its own `machine-bit`, often so that several services issue apart. 5.0 gives each such namespace a named

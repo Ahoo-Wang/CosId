@@ -74,14 +74,28 @@ public class CosIdServer {
     FilterRegistrationBean<AuthFilter> cosIdServerAuthFilter(Grants grants, ServerProperties properties, Environment environment) {
         requireOneManagementPort(environment, grants);
         String servlet = AuthFilter.servletPrefix(environment.getProperty("spring.mvc.servlet.path"));
-        List<String> publicPaths = new ArrayList<>(properties.auth().publicPaths());
+        List<String> publicPaths = publicPaths(servlet, properties, environment);
+        FilterRegistrationBean<AuthFilter> registration = new FilterRegistrationBean<>(new AuthFilter(grants, publicPaths, AuthFilter.clientPaths(servlet)));
+        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
+        return registration;
+    }
+
+    static List<String> publicPaths(String servlet, ServerProperties properties, Environment environment) {
+        List<String> configured = properties.auth().publicPaths();
+        boolean prefixDefaults = !servlet.isEmpty() && ServerProperties.Auth.DEFAULT_PUBLIC_PATHS.equals(configured);
+        List<String> publicPaths = new ArrayList<>();
+        for (String path : configured) {
+            if (prefixDefaults && !path.equals(servlet) && !path.startsWith(servlet + "/")) {
+                publicPaths.add(servlet + path);
+            } else {
+                publicPaths.add(path);
+            }
+        }
         if (properties.docs().publicAccess()) {
             ServerProperties.Docs.paths(environment.getProperty("springdoc.api-docs.path", "/v3/api-docs"),
                 environment.getProperty("springdoc.swagger-ui.path", "/swagger-ui.html")).forEach(path -> publicPaths.add(servlet + path));
         }
-        FilterRegistrationBean<AuthFilter> registration = new FilterRegistrationBean<>(new AuthFilter(grants, publicPaths, AuthFilter.clientPaths(servlet)));
-        registration.setOrder(Ordered.HIGHEST_PRECEDENCE + 10);
-        return registration;
+        return publicPaths;
     }
 
     /**

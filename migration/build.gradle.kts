@@ -47,13 +47,12 @@ dependencies {
     testImplementation(project(":store:tck"))
 }
 
-// ZooKeeper 3.9 brings the Netty 4.1 epoll transport; on Linux Lettuce 7 (Netty 4.2) then picks it up and fails
-// (NoClassDefFoundError: EpollIoHandler). Nothing here needs native epoll: keep it off the jar and the tests.
-for (name in listOf("runtimeClasspath", "testRuntimeClasspath")) {
-    configurations.named(name) {
-        exclude(group = "io.netty", module = "netty-transport-native-epoll")
-        exclude(group = "io.netty", module = "netty-transport-classes-epoll")
-    }
+// curator-test brings ZooKeeper 3.9's Netty 4.1 epoll transport on the test classpath (store:zookeeper already excludes
+// io.netty on the runtime classpath); on Linux Lettuce 7 (Netty 4.2) then picks it up and fails
+// (NoClassDefFoundError: EpollIoHandler). Keep it off the test runtime classpath only.
+configurations.named("testRuntimeClasspath") {
+    exclude(group = "io.netty", module = "netty-transport-native-epoll")
+    exclude(group = "io.netty", module = "netty-transport-classes-epoll")
 }
 
 // The 4.x writers of the tests (09 §5): compiled against the released 4.1.0 jars only, and loaded at test time in a

@@ -120,14 +120,14 @@ public OrderService(IdGenerator ids, @Qualifier("order") IdGenerator orderIds, C
 - [Configuration reference](https://cosid.ahoo.me/reference/config/basic.html): every `cosid.*` property and its default.
 - [Operations](https://cosid.ahoo.me/guide/operations/production.html): production checklist, metrics, health, troubleshooting.
 - [Migrating from 4.x](https://cosid.ahoo.me/guide/migration/from-4x.html).
-- The design: [`docs/architecture/`](./docs/architecture/README.md) (decisions D1–D30).
+- The design: [`docs/architecture/`](./docs/architecture/README.md) (decisions D1–D51).
 
 The [examples](./examples/README.md) are runnable applications: `segment-jdbc`, `snowflake-redis` and `server`.
 
 ## Performance
 
 5.0 must not be slower than 4.x in any scenario: every [benchmark](https://cosid.ahoo.me/reference/performance/benchmark.html)
-runs on the released 4.1.0 and on 5.0, and the comparison is a release gate. Results go to [`docs/jmh/`](./docs/jmh).
+runs on the released 4.1.1 and on 5.0, and the comparison is a release gate. Results go to [`docs/jmh/`](./docs/jmh).
 The hot path of a segment id is one atomic add; a Snowflake id is a short critical section that never waits under its
 lock.
 

@@ -18,6 +18,7 @@ import me.ahoo.cosid.migration.StoreLocation;
 import me.ahoo.cosid.store.redis.RedisStore;
 
 import io.lettuce.core.ScriptOutputType;
+import io.lettuce.core.api.sync.RedisCommands;
 import io.lettuce.core.cluster.api.sync.RedisClusterCommands;
 
 import java.io.IOException;
@@ -100,9 +101,10 @@ public final class RedisTarget implements TargetAdmin {
             throw new IllegalArgumentException("next must not be negative: " + next);
         }
         // On the connection WAIT then counts (R2-mig-03).
-        List<Object> reply = redis.commandsFor(rangeKey(key)).eval(RAISE, ScriptOutputType.MULTI, new String[]{rangeKey(key), rangeKey(key) + ":sealed"},
-            Long.toString(next));
-        redis.replicated(rangeKey(key));
+        String redisKey = rangeKey(key);
+        RedisCommands<String, String> node = redis.commandsFor(redisKey);
+        List<Object> reply = node.eval(RAISE, ScriptOutputType.MULTI, new String[]{redisKey, redisKey + ":sealed"}, Long.toString(next));
+        redis.replicated(node, redisKey);
         return new RangeState(key, Long.parseLong(String.valueOf(reply.get(0))), "1".equals(String.valueOf(reply.get(1))));
     }
 
@@ -168,10 +170,12 @@ public final class RedisTarget implements TargetAdmin {
 
     @Override
     public NamespaceState prepare(String namespace, int limit, long toleranceMillis, int slotOffset, long nextFloor) {
-        List<Object> reply = redis.commandsFor(nsKey(namespace, "meta")).eval(PREPARE, ScriptOutputType.MULTI,
-            new String[]{nsKey(namespace, "meta"), nsKey(namespace, "slot"), nsKey(namespace, "free"), nsKey(namespace, "live")},
+        String metaKey = nsKey(namespace, "meta");
+        RedisCommands<String, String> node = redis.commandsFor(metaKey);
+        List<Object> reply = node.eval(PREPARE, ScriptOutputType.MULTI,
+            new String[]{metaKey, nsKey(namespace, "slot"), nsKey(namespace, "free"), nsKey(namespace, "live")},
             Integer.toString(limit), Long.toString(toleranceMillis), Long.toString(nextFloor), Integer.toString(slotOffset));
-        redis.replicated(nsKey(namespace, "meta"));
+        redis.replicated(node, metaKey);
         String status = String.valueOf(reply.get(0));
         if ("mismatch".equals(status)) {
             NamespaceState recorded = new NamespaceState(Integer.parseInt(String.valueOf(reply.get(1))), Long.parseLong(String.valueOf(reply.get(2))),

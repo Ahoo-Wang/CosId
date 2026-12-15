@@ -61,16 +61,22 @@ public final class RemoteStoreProvider implements StoreProvider {
         if (baseUrl == null || baseUrl.toString().isBlank()) {
             throw new IllegalArgumentException("Store [" + config.name() + "]: set options.baseUrl, the cosid-server URL");
         }
-        Optional<String> token = Optional.ofNullable(config.options().get("token")).map(Object::toString);
+        Optional<String> token = Optional.ofNullable(config.options().get("token"))
+            .map(Object::toString)
+            .filter(value -> !value.isBlank());
         Duration connectTimeout = duration(config, "connectTimeout", RemoteStore.DEFAULT_CONNECT_TIMEOUT);
         Duration requestTimeout = duration(config, "requestTimeout", config.timeout());
         URI uri = URI.create(baseUrl.toString().trim());
-        if (token.isPresent() && plainToRemote(uri)) {
+        if (shouldWarnPlainToken(token, uri)) {
             // R1-remote-03: the bearer token crosses the network in clear text.
             LOG.log(System.Logger.Level.WARNING, "Remote store [{0}] sends its token over plain http to {1}: use https, or keep cosid-server on a network"
                 + " you trust", config.name(), uri.getHost());
         }
         return new RemoteStore(uri, token, connectTimeout, requestTimeout);
+    }
+
+    static boolean shouldWarnPlainToken(Optional<String> token, URI uri) {
+        return token.filter(value -> !value.isBlank()).isPresent() && plainToRemote(uri);
     }
 
     /** Whether {@code uri} is plain {@code http} to a host other than this machine's loopback, judged by name. */

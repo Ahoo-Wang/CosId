@@ -31,7 +31,6 @@ import me.ahoo.cosid.lease.Owner;
 import me.ahoo.cosid.lease.SlotLease;
 import me.ahoo.cosid.segment.Range;
 import me.ahoo.cosid.store.StoreTimeoutException;
-import me.ahoo.cosid.store.StoreTimeoutException;
 
 import com.sun.net.httpserver.HttpServer;
 import org.junit.jupiter.api.AfterEach;
@@ -242,6 +241,77 @@ class RemoteStoreTest {
         answer(RemoteApi.RESERVE, 500, "");
         assertThat(assertThrows(RemoteStoreException.class, () -> store.ranges().reserve("ns/a", 1, 0)).getMessage(), containsString("HTTP 500"));
 
+        answer(RemoteApi.RESERVE, 504, "<html>504 Gateway Time-out</html>");
+        RemoteStoreException htmlTimeout = assertThrows(RemoteStoreException.class, () -> store.ranges().reserve("ns/a", 1, 0));
+        assertEquals(504, htmlTimeout.status(), htmlTimeout::getMessage);
+        assertNull(htmlTimeout.code());
+        assertTrue(htmlTimeout.transientFailure());
+        assertInstanceOf(StoreTimeoutException.class, htmlTimeout.getCause());
+        assertTrue(StoreTimeoutException.isTimeout(htmlTimeout), "non-JSON HTTP 504 is a store timeout");
+
+        answer(RemoteApi.RESERVE, 504, "");
+        RemoteStoreException emptyTimeout = assertThrows(RemoteStoreException.class, () -> store.ranges().reserve("ns/a", 1, 0));
+        assertEquals(504, emptyTimeout.status(), emptyTimeout::getMessage);
+        assertTrue(emptyTimeout.transientFailure());
+        assertInstanceOf(StoreTimeoutException.class, emptyTimeout.getCause());
+        assertTrue(StoreTimeoutException.isTimeout(emptyTimeout), "empty-body HTTP 504 is a store timeout");
+    }
+
+    @Test
+    void validatesArgumentsLocallyBeforeCallingServer() {
+        Duration ttl = Duration.ofSeconds(30);
+        Duration tolerance = Duration.ofSeconds(1);
+        assertThrows(NullPointerException.class, () -> store.ranges().reserve(null, 1, 0));
+        assertThrows(IllegalArgumentException.class, () -> store.ranges().reserve("ns/a", 0, 0));
+        assertThrows(IllegalArgumentException.class, () -> store.ranges().reserve("ns/a", -5, 0));
+        assertThrows(IllegalArgumentException.class, () -> store.ranges().reserve("ns/a", 1, -1));
+        assertThrows(NullPointerException.class, () -> store.ranges().seal(null));
+
+        assertThrows(NullPointerException.class, () -> store.slots().acquire(null, OWNER, 1, ttl, tolerance, 0, OptionalInt.empty()));
+        assertThrows(NullPointerException.class, () -> store.slots().acquire("ns", null, 1, ttl, tolerance, 0, OptionalInt.empty()));
+        assertThrows(NullPointerException.class, () -> store.slots().acquire("ns", OWNER, 1, ttl, tolerance, 0, null));
+        assertThrows(NullPointerException.class, () -> store.slots().acquire("ns", OWNER, 1, null, tolerance, 0, OptionalInt.empty()));
+        assertThrows(NullPointerException.class, () -> store.slots().acquire("ns", OWNER, 1, ttl, null, 0, OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class, () -> store.slots().acquire("ns", OWNER, 0, ttl, tolerance, 0, OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class, () -> store.slots().acquire("ns", OWNER, 1, Duration.ZERO, tolerance, 0, OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class, () -> store.slots().acquire("ns", OWNER, 1, Duration.ofSeconds(-1), tolerance, 0, OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class, () -> store.slots().acquire("ns", OWNER, 1, ttl, Duration.ofMillis(-1), 0, OptionalInt.empty()));
+        assertThrows(IllegalArgumentException.class, () -> store.slots().acquire("ns", OWNER, 1, ttl, tolerance, -1, OptionalInt.empty()));
+
+        assertThrows(NullPointerException.class, () -> store.slots().renew(null, ttl, tolerance));
+        assertThrows(NullPointerException.class, () -> store.slots().renew(LEASE, null, tolerance));
+        assertThrows(NullPointerException.class, () -> store.slots().renew(LEASE, ttl, null));
+        assertThrows(IllegalArgumentException.class, () -> store.slots().renew(LEASE, Duration.ZERO, tolerance));
+        assertThrows(IllegalArgumentException.class, () -> store.slots().renew(LEASE, ttl, Duration.ofMillis(-1)));
+
+        assertThrows(NullPointerException.class, () -> store.slots().release(null, 0));
+        assertTrue(requests.isEmpty(), "invalid arguments must fail locally without contacting the server");
+    }
+
+    @Test
+    void wrapsMalformedLeaseDecodeFailuresInRemoteStoreException() {
+        Duration ttl = Duration.ofSeconds(30);
+        Duration tolerance = Duration.ofSeconds(1);
+
+        answer(RemoteApi.ACQUIRE, 200, "{" + LEASE_JSON + ",\"reason\":\"UNKNOWN_REASON\"}");
+        RemoteStoreException badReason = assertThrows(RemoteStoreException.class,
+            () -> store.slots().acquire("ns", OWNER, 8, ttl, tolerance, 0, OptionalInt.empty()));
+        assertEquals(200, badReason.status());
+        assertThat(badReason.getMessage(), containsString("AcquireReason"));
+
+        String badUuidJson = "\"namespace\":\"ns\",\"slot\":3,\"ownerKey\":\"host:8080\",\"incarnation\":\"not-a-uuid\""
+            + ",\"fence\":7,\"expiresAt\":2000,\"floor\":1000,\"ceiling\":3000,\"storeNow\":1500";
+        answer(RemoteApi.RENEW, 200, "{" + badUuidJson + "}");
+        RemoteStoreException badUuid = assertThrows(RemoteStoreException.class, () -> store.slots().renew(LEASE, ttl, tolerance));
+        assertEquals(200, badUuid.status());
+        assertThat(badUuid.getMessage(), containsString("UUID"));
+
+        String overflowSlotJson = "\"namespace\":\"ns\",\"slot\":2147483648,\"ownerKey\":\"host:8080\",\"incarnation\":\"" + INCARNATION
+            + "\",\"fence\":7,\"expiresAt\":2000,\"floor\":1000,\"ceiling\":3000,\"storeNow\":1500";
+        answer(RemoteApi.RENEW, 200, "{" + overflowSlotJson + "}");
+        RemoteStoreException badSlot = assertThrows(RemoteStoreException.class, () -> store.slots().renew(LEASE, ttl, tolerance));
+        assertEquals(200, badSlot.status());
+        assertThat(badSlot.getMessage(), containsString("int range"));
     }
 
     @Test

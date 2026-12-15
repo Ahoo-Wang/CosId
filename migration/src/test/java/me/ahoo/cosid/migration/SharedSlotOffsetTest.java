@@ -73,6 +73,7 @@ class SharedSlotOffsetTest {
     void theSlotsKeepTheirOffset() {
         assertThat(Plan.Slots.of(10, 1000), is(Plan.Slots.of(10, 1000, 0)));
         assertThat(Plan.Slots.of(10, 1000, 512).slotOffset(), is(512));
+        assertThrows(IllegalArgumentException.class, () -> Plan.Slots.of(10, -1));
         assertThrows(IllegalArgumentException.class, () -> Plan.Slots.of(10, 1000, -1));
     }
 }

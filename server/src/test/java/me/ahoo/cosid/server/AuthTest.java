@@ -229,7 +229,7 @@ class AuthTest {
         }
     }
 
-    /** Under spring.mvc.servlet.path every MVC path moves: the client paths and docs.public follow it. */
+    /** Under spring.mvc.servlet.path every MVC path moves: the client paths, default health paths and docs.public follow it. */
     @Test
     void clientPathsAndDocsFollowTheServletPath() {
         try (TestServer api = TestServer.memory(new InMemoryStore(), "cosid.server.auth.tokens[0]=" + TestServer.TOKEN,
@@ -238,9 +238,23 @@ class AuthTest {
             assertEquals(200, api.post("/api" + RemoteApi.RESERVE, reserve("orders/" + UUID.randomUUID()), ORDERS).statusCode());
             assertEquals(403, api.get("/api/actuator/cosid", ORDERS).statusCode());
             assertEquals(200, api.get("/api/actuator/cosid", TestServer.TOKEN).statusCode());
+            assertEquals(200, api.get("/api/actuator/health", null).statusCode(), "default health probe follows the servlet path");
+            assertEquals(200, api.get("/api/actuator/health/liveness", null).statusCode());
             assertEquals(200, api.get("/api/v3/api-docs", null).statusCode(), "docs.public follows the servlet path");
             assertEquals(401, api.get("/api/actuator/cosid", null).statusCode());
         }
+        ServerProperties.Auth defaultAuth = new ServerProperties.Auth(false, List.of(TestServer.TOKEN), List.of(),
+            ServerProperties.Auth.DEFAULT_PUBLIC_PATHS);
+        ServerProperties defaultProperties = new ServerProperties(null, null, null, defaultAuth, new ServerProperties.Ids(false),
+            new ServerProperties.Docs(false));
+        assertEquals(List.of("/api/actuator/health", "/api/actuator/health/**"),
+            CosIdServer.publicPaths("/api", defaultProperties, environment()));
+        assertEquals(ServerProperties.Auth.DEFAULT_PUBLIC_PATHS,
+            CosIdServer.publicPaths("", defaultProperties, environment()));
+        ServerProperties customProperties = new ServerProperties(null, null, null,
+            new ServerProperties.Auth(false, List.of(TestServer.TOKEN), List.of(), List.of("/api/custom")),
+            new ServerProperties.Ids(false), new ServerProperties.Docs(false));
+        assertEquals(List.of("/api/custom"), CosIdServer.publicPaths("/api", customProperties, environment()));
     }
 
     /** R1-server-01: Actuator on a port of its own is outside this filter, so the server refuses it. */

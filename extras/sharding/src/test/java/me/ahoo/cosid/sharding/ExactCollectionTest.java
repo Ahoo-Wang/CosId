@@ -88,6 +88,15 @@ class ExactCollectionTest {
     }
 
     @Test
+    void indexOfAndContainsReturnNotFoundForNull() {
+        ExactCollection<String> exactCollection = new ExactCollection<>("0", "1");
+
+        assertEquals(-1, exactCollection.indexOf(null));
+        assertFalse(exactCollection.contains(null));
+        assertFalse(new ExactCollection<String>(2).contains(null));
+    }
+
+    @Test
     void toArrayCopiesElementsAndUsesRequestedArrayType() {
         ExactCollection<String> exactCollection = new ExactCollection<>("0", "1");
 

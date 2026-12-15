@@ -32,7 +32,7 @@ features:
   details: "A machine slot is leased as a time window: successive holders' windows never overlap, a rule kept inside the store. Clock skew, GC pauses and failovers cost availability, never uniqueness."
 - title: Every strategy
   icon: 🌐
-  details: "Snowflake (any Layout, milliseconds or seconds, JS-safe), the 80-bit CosId, segments that size themselves to a time budget, and periodic segments per year, month or day."
+  details: "Snowflake (any Layout, milliseconds or seconds, JS-safe), the 80-bit CosId, coordination-free UUIDv7, segments that size themselves to a time budget, and periodic segments per year, month or day."
 - title: One runtime
   icon: 🧩
   details: "Spring Boot, cosid-server and plain Java all start the same CosIdRuntime from one configuration model; stores are declared once and mixed freely."

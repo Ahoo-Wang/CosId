@@ -57,18 +57,20 @@ class StoreController {
         long size = requests.size(request.size());
         long initialOffset = Requests.notNegative(request.initialOffset(), "initialOffset");
         allowKey(grant, key);
-        Runnable forget = keyCap.admit(grant, key);
+        KeyCap.Admission admission = keyCap.admit(grant, key);
         CompletableFuture<Bodies.RangeBody> reserved;
         try {
             reserved = calls.submit(() -> Bodies.RangeBody.of(store.ranges().reserve(key, size, initialOffset)));
-        } catch (RuntimeException e) {
-            forget.run();
+        } catch (RuntimeException | Error e) {
+            admission.forget();
             throw e;
         }
         // Only keys the store reserved stay counted (KeyCap).
         return reserved.whenComplete((range, error) -> {
-            if (error != null) {
-                forget.run();
+            if (error == null) {
+                admission.confirm();
+            } else {
+                admission.forget();
             }
         });
     }
@@ -171,6 +173,9 @@ class StoreController {
     }
 
     private static void allowKey(Grant grant, String key) {
+        if (StoreHealthIndicator.KEY.equals(key)) {
+            throw ApiException.forbidden("The range key [" + key + "] is reserved for server readiness");
+        }
         if (!grant.allowsKey(key)) {
             throw ApiException.forbidden("[" + grant.name() + "] may not use the range key [" + key + "]");
         }

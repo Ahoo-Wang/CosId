@@ -112,6 +112,20 @@ class ZookeeperStoreEdgeTest {
     }
 
     @Test
+    void fastPathIsSkippedWhenRequestWouldOverflowSoSealedKeysStillReportSealed() {
+        ZookeeperRangeStore first = new ZookeeperRangeStore(new Zk(client, ZookeeperTests.TIMEOUT));
+        ZookeeperRangeStore second = new ZookeeperRangeStore(new Zk(client, ZookeeperTests.TIMEOUT));
+        String key = "edge/seal-overflow-" + UUID.randomUUID();
+        long start = Long.MAX_VALUE - 10;
+        assertEquals(new Range(start, start + 5), first.reserve(key, 5, start));
+        // Second reserve primes `seen` with next = Long.MAX_VALUE - 2.
+        assertEquals(new Range(start + 5, start + 8), first.reserve(key, 3, start));
+        assertTrue(second.seal(key));
+        // Requesting 10 would overflow cached next, so it must fall through and observe the seal rather than reporting exhausted.
+        assertThrows(RangeSealedException.class, () -> first.reserve(key, 10, start));
+    }
+
+    @Test
     void aNodeRecreatedAtTheRememberedVersionIsRefusedAndItsRangeNotIssued() throws Exception {
         ZookeeperRangeStore first = new ZookeeperRangeStore(new Zk(client, ZookeeperTests.TIMEOUT));
         ZookeeperRangeStore second = new ZookeeperRangeStore(new Zk(client, ZookeeperTests.TIMEOUT));
@@ -285,6 +299,25 @@ class ZookeeperStoreEdgeTest {
         assertEquals(KeeperException.Code.NONODE, Zk.code(missing));
         assertInstanceOf(KeeperException.NoNodeException.class, Zk.unexpected("missing", missing).getCause());
         assertThrows(CosIdException.class, () -> Zk.stat("missing", missing));
+
+        CuratorEvent timedOut = (CuratorEvent) java.lang.reflect.Proxy.newProxyInstance(ZookeeperStoreEdgeTest.class.getClassLoader(),
+            new Class<?>[] {CuratorEvent.class}, (proxy, method, args) -> switch (method.getName()) {
+                case "getResultCode" -> KeeperException.Code.OPERATIONTIMEOUT.intValue();
+                case "getPath" -> "/cosid/edge/timeout";
+                default -> null;
+            });
+        CosIdException timeout = Zk.unexpected("probe", timedOut);
+        assertInstanceOf(StoreTimeoutException.class, timeout);
+        assertInstanceOf(KeeperException.OperationTimeoutException.class, timeout.getCause());
+
+        assertTrue(ZookeeperSlotLeaseStore.isRetryableReadFailure(new CosIdException("lost", new KeeperException.ConnectionLossException())));
+        assertTrue(ZookeeperSlotLeaseStore.isRetryableReadFailure(new CosIdException("expired", new KeeperException.SessionExpiredException())));
+        assertFalse(ZookeeperSlotLeaseStore.isRetryableReadFailure(new CosIdException("timeout", new KeeperException.OperationTimeoutException())));
+        CosIdException mapped = ZookeeperSlotLeaseStore.rethrowReadFailure(new CosIdException("timeout", new KeeperException.OperationTimeoutException()));
+        assertInstanceOf(StoreTimeoutException.class, mapped);
+        assertInstanceOf(KeeperException.OperationTimeoutException.class, mapped.getCause());
+        CosIdException other = new CosIdException("other", new IllegalStateException("boom"));
+        assertSame(other, ZookeeperSlotLeaseStore.rethrowReadFailure(other));
     }
 
     @Test

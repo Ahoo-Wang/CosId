@@ -159,7 +159,12 @@ final class Zk {
 
     static CosIdException unexpected(String verb, String path, CuratorEvent event) {
         KeeperException.Code code = code(event);
-        return new CosIdException("ZooKeeper " + what(verb, path) + " failed: " + code, KeeperException.create(code, event.getPath()));
+        KeeperException cause = KeeperException.create(code, event.getPath());
+        String message = "ZooKeeper " + what(verb, path) + " failed: " + code;
+        if (code == KeeperException.Code.OPERATIONTIMEOUT) {
+            return new StoreTimeoutException(message, cause);
+        }
+        return new CosIdException(message, cause);
     }
 
     /**
@@ -194,7 +199,7 @@ final class Zk {
     }
 
     static void backoff(int attempt, long deadline, String verb, String path) {
-        if (System.nanoTime() >= deadline) {
+        if (System.nanoTime() - deadline >= 0) {
             throw new StoreTimeoutException("ZooKeeper " + what(verb, path) + " timed out after " + (attempt + 1) + " conflicts");
         }
         // Checked here, not left to the sleep: a pause of 0 (the first attempts, or a random 0) never looks at the flag.

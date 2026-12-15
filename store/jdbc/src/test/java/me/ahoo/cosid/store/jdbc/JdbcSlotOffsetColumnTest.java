@@ -102,6 +102,22 @@ class JdbcSlotOffsetColumnTest {
     }
 
     @Test
+    void aStoreThatFoundNoColumnSeesTheAddedColumnEvenForOffsetZero() throws SQLException {
+        DriverManagerDataSource dataSource = newDataSource();
+        alpha1Schema(dataSource, JdbcTables.DEFAULT);
+        JdbcStore store = new JdbcStore(dataSource, JdbcDialects.H2, JdbcTables.DEFAULT, Duration.ofSeconds(5));
+        assertInstanceOf(AcquireResult.Acquired.class, acquire(store, "old", 0));
+
+        JdbcStore upgraded = new JdbcStore(dataSource, JdbcDialects.H2, JdbcTables.DEFAULT, Duration.ofSeconds(5));
+        upgraded.initSchema();
+        assertInstanceOf(AcquireResult.Acquired.class, acquire(upgraded, "shifted", 3));
+
+        assertThrows(NamespaceMismatchException.class, () -> acquire(store, "shifted", 0),
+            "re-detecting slot_offset prevents bypassing NamespaceMismatchException for offset 0");
+        assertInstanceOf(AcquireResult.Acquired.class, acquire(store, "shifted", 3));
+    }
+
+    @Test
     void sqlServerAddsAColumnWithoutTheColumnKeyword() {
         assertEquals("alter table t add c integer not null default 0", JdbcDialects.SQL_SERVER.addColumn("t", "c", "integer not null default 0"));
         assertEquals("alter table t add column c integer not null default 0", JdbcDialects.POSTGRESQL.addColumn("t", "c", "integer not null default 0"));

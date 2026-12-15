@@ -8,9 +8,21 @@ services:
     image: redis:8.10-alpine
     # The Redis store's precondition: acknowledged writes survive (AOF, fsync on every write).
     command: [ "redis-server", "--appendonly", "yes", "--appendfsync", "always" ]
+    healthcheck:
+      test: [ "CMD", "redis-cli", "ping" ]
+      interval: 5s
+      timeout: 3s
+      retries: 5
   cosid-server:
     image: ahoowang/cosid-server:${COSID_VERSION:-5.1.1-SNAPSHOT}
-    depends_on: [ redis ]
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8688/actuator/health/readiness" ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
     ports: [ "8688:8688" ]
     environment:
       COSID_NAMESPACE: example
@@ -29,7 +41,9 @@ services:
   client:
     # The example's boot jar (Java 21 bytecode) on the JDK of the server image (D48).
     image: eclipse-temurin:25-jre
-    depends_on: [ cosid-server ]
+    depends_on:
+      cosid-server:
+        condition: service_healthy
     ports: [ "8080:8080" ]
     volumes: [ "./build/libs:/app:ro" ]
     environment:

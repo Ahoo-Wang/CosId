@@ -39,6 +39,7 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 
 /**
@@ -97,10 +98,21 @@ class SpringDataRedisScriptsTest {
 
     @Test
     void aClusterConnectionCannotWait() {
-        SpringDataRedisScripts cluster = new SpringDataRedisScripts(factory(connection(true, keysAndArgs -> List.of("1".getBytes(), 2L))),
-            Duration.ofSeconds(1), "auto");
+        AtomicInteger evalCalls = new AtomicInteger();
+        SpringDataRedisScripts cluster = new SpringDataRedisScripts(factory(connection(true, keysAndArgs -> {
+            evalCalls.incrementAndGet();
+            return List.of("1".getBytes(), 2L);
+        })), Duration.ofSeconds(1), "auto");
         assertThat(assertThrows(RedisStoreException.class, () -> cluster.eval("sha", "script", List.of("k"), List.of("a"))).getMessage(),
             containsString("set wait: off"));
+        assertEquals(0, evalCalls.get(), "cluster rejection happens before running the script");
+        SpringDataRedisScripts positive = new SpringDataRedisScripts(factory(connection(true, keysAndArgs -> {
+            evalCalls.incrementAndGet();
+            return List.of("1".getBytes(), 2L);
+        })), Duration.ofSeconds(1), "1");
+        assertThat(assertThrows(RedisStoreException.class, () -> positive.eval("sha", "script", List.of("k"), List.of("a"))).getMessage(),
+            containsString("set wait: off"));
+        assertEquals(0, evalCalls.get(), "cluster rejection with positive wait happens before running the script");
         SpringDataRedisScripts off = new SpringDataRedisScripts(factory(connection(true, keysAndArgs -> List.of("1".getBytes(), 2L))),
             Duration.ofSeconds(1), "off");
         assertEquals(List.of("1", 2L), off.eval("sha", "script", List.of("k"), List.of("a")));

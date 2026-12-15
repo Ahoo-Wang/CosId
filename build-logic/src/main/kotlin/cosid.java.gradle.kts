@@ -44,6 +44,9 @@ spotbugs {
     excludeFilter.set(rootProject.layout.projectDirectory.file("config/spotbugs/exclude.xml"))
 }
 
+// Tests (and JMH harnesses) are not linted by SpotBugs; main sources — including helpers like TestRuntimes — still are.
+tasks.matching { it.name == "spotbugsTest" || it.name == "spotbugsJmh" }.configureEach { enabled = false }
+
 tasks.withType<JavaCompile>().configureEach {
     // Spring Boot reads endpoint parameter names (CosIdEndpoint): keep -parameters.
     options.compilerArgs.addAll(listOf("-parameters", "-Xlint:all,-processing,-serial"))

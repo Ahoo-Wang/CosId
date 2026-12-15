@@ -35,6 +35,10 @@ jobs:
             echo "::error::Release tag ${GITHUB_REF_NAME} does not match version=${version} in gradle.properties (expected v${version})"
             exit 1
           fi
+          if [[ "${version}" == *-SNAPSHOT ]]; then
+            echo "::error::Refusing to publish SNAPSHOT version=${version}"
+            exit 1
+          fi
           if ! echo "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
             echo "::error::version=${version} is not a semantic version"
             exit 1
@@ -80,9 +84,7 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-          server-id: github
           cache: gradle
-          settings-path: ${{ github.workspace }}
 
       - name: Publish package
         run: ./gradlew publishAllPublicationsToGitHubPackagesRepository
@@ -104,9 +106,7 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-          server-id: github
           cache: gradle
-          settings-path: ${{ github.workspace }}
 
       - name: Publish package
         run: ./gradlew publishToSonatype closeAndReleaseSonatypeStagingRepository

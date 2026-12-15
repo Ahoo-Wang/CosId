@@ -69,7 +69,7 @@ cosid:
 |---|---|---|
 | `cosid:{key}` | string | 区间 key 的下一个值，十进制（超过 2^53 仍然精确） |
 | `cosid:{key}:sealed` | string | 封存标记 |
-| `cosid:{ns}:meta` | hash | 命名空间的 `limit`、`tolerance` |
+| `cosid:{ns}:meta` | hash | 命名空间的 `limit`、`tolerance`、`slotOffset` |
 | `cosid:{ns}:slot` | hash | 槽位 → `ownerKey\|incarnation\|lastOwnerKey\|fence\|expiresAt\|floor\|ceiling\|nextFloor` |
 | `cosid:{ns}:free` | sorted set | 按编号排列的空闲槽位，预填 `0..limit-1` |
 | `cosid:{ns}:live` | sorted set | 按 `expiresAt` 排列的存活租约 |

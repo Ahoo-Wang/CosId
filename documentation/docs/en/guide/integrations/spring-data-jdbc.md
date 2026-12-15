@@ -10,6 +10,8 @@ public class Order {
 }
 ```
 
+Supported `@Id` / `@CosId` field types: `long` / `Long`, `int` / `Integer`, `String`, and `java.util.UUID` (with a `uuidv7` generator).
+
 It is off by default, as in 4.x:
 
 | Property | Default |

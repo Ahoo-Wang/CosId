@@ -8,9 +8,9 @@
   副本集上的 MongoDB 6.0、ZooKeeper 3.8）。更早的版本[只是实测过，不受支持](../backends/index.md#supported-versions-and-measured-compatibility)。
 - [ ] **提前创建表结构**（`schema-<dialect>.sql`）。`initSchema` 留给开发环境。
 - [ ] **每个应用一个命名空间**，每个实例上相同。共享同一命名空间的实例共享其槽位与 key，
-  并且必须使用相同的 `bits` 与 `tolerance`（不一致会被拒绝）。
+  并且必须使用相同的 `bits`、`tolerance` 与 `slot-offset`（不一致会被拒绝）。
 - [ ] **确定机器号位数**：至少能容纳可同时运行的实例数，包括滚动更新时的超额实例。
-  `bits ≤ layout.nodeBits`（`SNOWFLAKE_*` 为 10，`JS_SAFE_*` 为 3）。
+  `slot-offset + 2^bits ≤ 2^layout.nodeBits`（默认偏移 0 时即 `bits ≤ layout.nodeBits`，`SNOWFLAKE_*` 为 10，`JS_SAFE_*` 为 3）。
 - [ ] **静态槽位**（`machine.static`）：部署必须保证槽位唯一，且 `state-file` 必须位于持久卷上。
   没有它，就无法防护跨重启的时钟回拨。
 - [ ] **存储 timeout ≤ 每个号段的 `reserve-timeout`**（默认分别为 2s 与 3s；启动时会检查）。

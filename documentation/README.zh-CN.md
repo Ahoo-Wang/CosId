@@ -21,29 +21,29 @@ pnpm run docs:preview # 本地预览生产构建
 
 ```
 docs/
-├── en/                      # 英文文档
-│   ├── guide/               # 入门指南、教程
-│   │   ├── getting-started.md
+├── .vitepress/              # VitePress 配置、侧边栏、重定向
+├── public/                  # 静态资源（图片、logo 等）
+├── en/                      # 英文文档（CosId 5.x）
+│   ├── index.md             # 首页
+│   ├── guide/
 │   │   ├── introduction.md
-│   │   ├── cosid-generator.md
-│   │   ├── segment.md
-│   │   ├── segment-chain.md
-│   │   ├── snowflake.md
-│   │   ├── id-converter.md
-│   │   ├── provider.md
-│   │   ├── advanced/
-│   │   ├── extensions/
-│   │   ├── faq/
-│   │   └── sharding/
-│   ├── reference/           # 配置参考
-│   │   └── config/
-│   ├── public/             # 静态资源（图片、logo 等）
-│   └── index.md            # 首页
-└── zh/                     # 中文文档
+│   │   ├── getting-started.md
+│   │   ├── recipes.md
+│   │   ├── server.md
+│   │   ├── concepts/        # layout-and-codecs、slot-lease、segment、runtime
+│   │   ├── backends/        # index、jdbc、redis、mongo、zookeeper、test-suite
+│   │   ├── integrations/    # spring-boot-starter、annotation、jackson、mybatis、spring-data-jdbc、activiti、flowable、axon、sharding
+│   │   ├── operations/      # production、kubernetes、monitoring、troubleshooting、faq
+│   │   └── migration/       # from-4x
+│   └── reference/
+│       ├── config/          # basic、generators、server
+│       ├── performance/     # benchmark
+│       ├── showcase/        # who-is-using
+│       └── blog/
+└── zh/                      # 中文文档（与 en/ 逐页对应）
+    ├── index.md
     ├── guide/
-    ├── reference/
-    ├── public/
-    └── index.md
+    └── reference/
 ```
 
 ## 如何贡献

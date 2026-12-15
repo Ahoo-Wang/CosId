@@ -8,7 +8,7 @@
 | a time-based generator needs `machine` | add `cosid.machine.leased` (or `static`) |
 | `nodeBits` smaller than `machine.bits` | the layout cannot hold the slot: lower `bits` (3 at most for `JS_SAFE_*`) or widen `node-bits` |
 | store timeout above `reserve-timeout` | a caller that runs a refill itself is bounded by the store timeout: keep `timeout ≤ reserve-timeout` |
-| `NamespaceMismatchException` | the namespace was first used with another `{limit, tolerance}`: use the same `bits` and `tolerance` everywhere, or another namespace |
+| `NamespaceMismatchException` | the namespace was first used with another `{limit, tolerance, slotOffset}`: use the same `bits`, `tolerance` and `slot-offset` everywhere, or another namespace |
 | slots exhausted after `acquireTimeout` | every slot below `2^bits` is held: more instances than slots, or crashed holders whose leases have not expired yet (at most `ttl`) |
 | bean name taken | a generator's name collides with another bean: rename one |
 | cosid-server: no token configured | set `cosid.server.auth.tokens` or `clients`, or (only for trusted networks) `allow-anonymous: true` |

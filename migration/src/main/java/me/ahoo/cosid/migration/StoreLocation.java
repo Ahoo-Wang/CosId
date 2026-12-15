@@ -177,15 +177,21 @@ public record StoreLocation(String type, String url, Map<String, String> options
     }
 
     /**
-     * The location as {@code plan.json} keeps it: without the password option.
+     * The location as {@code plan.json} keeps it: without secret options ({@code password}, {@code pwd},
+     * {@code passphrase}, {@code token}).
      *
      * @return the location
      */
     @JsonIgnore
     public StoreLocation redacted() {
         Map<String, String> kept = new TreeMap<>(options);
-        kept.keySet().removeIf(name -> name.toLowerCase(Locale.ROOT).contains("password"));
+        kept.keySet().removeIf(StoreLocation::isSecretOption);
         return new StoreLocation(type, redactUrl(url), kept);
+    }
+
+    private static boolean isSecretOption(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        return lower.contains("password") || lower.contains("pwd") || lower.contains("passphrase") || lower.contains("token");
     }
 
     private static final Pattern USERINFO_PASSWORD = Pattern.compile("(//[^/@:?#]*):[^/@?#]*@");

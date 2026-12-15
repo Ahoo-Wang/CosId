@@ -38,6 +38,7 @@ import java.util.TreeMap;
 public final class ZookeeperSource implements SourceReader {
     static final String ROOT = "/cosid";
     private static final String LOCKER = "-locker";
+    private static final Set<String> MACHINE_NODES = Set.of("__itc_idx", "__revert", "__counter", "__stable");
     private final CuratorFramework client;
 
     public ZookeeperSource(StoreLocation location) {
@@ -73,6 +74,9 @@ public final class ZookeeperSource implements SourceReader {
                     segments.put(child.substring(prefix.length()), ByteBuffer.wrap(data).getLong());
                 } else if ((data == null || data.length == 0) && stat.getNumChildren() == 0) {
                     segments.put(child.substring(prefix.length()), 0L);
+                } else if ((data == null || data.length == 0) && isMachineNamespace(path)) {
+                    // Another dotted namespace's 4.x machine-id directory (/cosid/{ns}.{sub}/{__itc_idx,...}).
+                    continue;
                 } else {
                     unrecognized.add(path + ": not a segment counter (" + (data == null ? 0 : data.length) + " bytes, " + stat.getNumChildren() + " children)");
                 }
@@ -107,6 +111,11 @@ public final class ZookeeperSource implements SourceReader {
             throw new IllegalStateException("Reading the 4.x ZooKeeper store failed: " + e.getMessage(), e);
         }
         return new SourceSnapshot(segments, machines, maxTimestamp, unrecognized, maxMachineId);
+    }
+
+    private boolean isMachineNamespace(String path) throws Exception {
+        List<String> sub = children(path);
+        return !sub.isEmpty() && MACHINE_NODES.containsAll(sub);
     }
 
     private List<String> children(String path) throws Exception {

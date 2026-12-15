@@ -15,15 +15,20 @@
 package me.ahoo.cosid.spring.data.jdbc;
 
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.matchesPattern;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.Matchers.startsWith;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import me.ahoo.cosid.accessor.CosId;
 import me.ahoo.cosid.runtime.CosIdRuntime;
+import me.ahoo.cosid.runtime.GeneratorSpec;
+import me.ahoo.cosid.runtime.RuntimeSpec;
 import me.ahoo.cosid.store.tck.internal.TestRuntimes;
 
 import org.junit.jupiter.api.AfterAll;
@@ -36,6 +41,7 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.jdbc.core.mapping.JdbcMappingContext;
 import org.springframework.data.jdbc.repository.config.AbstractJdbcConfiguration;
 import org.springframework.data.jdbc.repository.config.EnableJdbcRepositories;
+import org.springframework.data.relational.core.mapping.Table;
 import org.springframework.data.repository.CrudRepository;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcOperations;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
@@ -45,10 +51,12 @@ import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
 import org.springframework.transaction.TransactionManager;
 
+import java.math.BigDecimal;
 import java.util.UUID;
 
 /** Spring Data JDBC repositories on H2 with the callback: {@code @Id} and {@code @CosId} ids are filled on insert. */
 class CosIdBeforeConvertCallbackTest {
+    static final String UUID_GEN = "uuid";
     static CosIdRuntime runtime;
     static AnnotationConfigApplicationContext context;
 
@@ -112,11 +120,31 @@ class CosIdBeforeConvertCallbackTest {
         }
     }
 
+    @Table("ORDERS")
+    public record Order(@Id @CosId(TestRuntimes.ORDER) Long id, String name) {
+    }
+
+    public record UuidOrder(@Id @CosId(UUID_GEN) UUID id, String name) {
+    }
+
     public static class Token {
         @Id
         private UUID id;
 
         public UUID getId() {
+            return id;
+        }
+
+        public void setId(UUID id) {
+            this.id = id;
+        }
+    }
+
+    public static class DecimalId {
+        @Id
+        private BigDecimal id;
+
+        public BigDecimal getId() {
             return id;
         }
     }
@@ -136,6 +164,9 @@ class CosIdBeforeConvertCallbackTest {
     }
 
     public interface Invoices extends CrudRepository<Invoice, Long> {
+    }
+
+    public interface Orders extends CrudRepository<Order, Long> {
     }
 
     @Configuration(proxyBeanMethods = false)
@@ -165,7 +196,10 @@ class CosIdBeforeConvertCallbackTest {
 
     @BeforeAll
     static void start() {
-        runtime = TestRuntimes.start("data-jdbc");
+        RuntimeSpec spec = TestRuntimes.spec("data-jdbc").toBuilder()
+            .generator(UUID_GEN, GeneratorSpec.UuidV7.builder().build())
+            .build();
+        runtime = CosIdRuntime.start(spec, TestRuntimes.options());
         context = new AnnotationConfigApplicationContext(JdbcConfig.class);
     }
 
@@ -200,14 +234,45 @@ class CosIdBeforeConvertCallbackTest {
     }
 
     @Test
+    void recordWithCosIdOnIdPropertyIsPopulated() {
+        Orders orders = context.getBean(Orders.class);
+        Order saved = orders.save(new Order(null, "first"));
+        assertThat(saved.id(), greaterThan(0L));
+        assertThat(runtime.get(TestRuntimes.ORDER, me.ahoo.cosid.codec.IdCodec.class).encode(saved.id()), startsWith("O"));
+        assertThat(orders.findById(saved.id()).orElseThrow().name(), is("first"));
+
+        CosIdBeforeConvertCallback callback = context.getBean(CosIdBeforeConvertCallback.class);
+        Order existing = new Order(99L, "set");
+        assertThat(callback.onBeforeConvert(existing), sameInstance(existing));
+    }
+
+    @Test
+    void uuidIdFieldUsesUuidV7Generator() {
+        CosIdBeforeConvertCallback callback = context.getBean(CosIdBeforeConvertCallback.class);
+        UuidOrder filled = (UuidOrder) callback.onBeforeConvert(new UuidOrder(null, "u"));
+        assertThat(filled.id(), notNullValue());
+        assertThat(filled.id().version(), is(7));
+        assertThat(filled.name(), is("u"));
+        assertThat(callback.onBeforeConvert(filled), sameInstance(filled));
+
+        JdbcMappingContext mappingContext = context.getBean(JdbcMappingContext.class);
+        Token token = (Token) new CosIdBeforeConvertCallback(runtime, mappingContext, UUID_GEN).onBeforeConvert(new Token());
+        assertThat(token.getId(), notNullValue());
+        assertThat(token.getId().version(), is(7));
+
+        IllegalStateException wrongGenerator = assertThrows(IllegalStateException.class, () -> callback.onBeforeConvert(new Token()));
+        assertThat(wrongGenerator.getMessage(), containsString("not a UuidV7Generator"));
+    }
+
+    @Test
     void setIdsAndOtherTypesAreLeftAlone() {
         CosIdBeforeConvertCallback callback = context.getBean(CosIdBeforeConvertCallback.class);
         Account account = new Account("set");
         account.setId(7L);
         assertThat(callback.onBeforeConvert(account), sameInstance(account));
         assertThat(account.getId(), is(7L));
-        Token token = new Token();
-        assertThat(callback.onBeforeConvert(token), sameInstance(token));
+        DecimalId decimal = new DecimalId();
+        assertThat(callback.onBeforeConvert(decimal), sameInstance(decimal));
         NoId noId = new NoId();
         assertThat(callback.onBeforeConvert(noId), sameInstance(noId));
     }

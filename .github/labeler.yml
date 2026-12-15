@@ -16,61 +16,65 @@
 
 'module: core':
   - changed-files:
-      - any-glob-to-any-file: 'cosid-core/**'
+      - any-glob-to-any-file: 'core/**'
 
 'module: jdbc':
   - changed-files:
-      - any-glob-to-any-file:
-          - 'cosid-jdbc/**'
-          - 'cosid-spring-data-jdbc/**'
+      - any-glob-to-any-file: 'store/jdbc/**'
 
 'module: redis':
   - changed-files:
-      - any-glob-to-any-file: 'cosid-spring-redis/**'
+      - any-glob-to-any-file: 'store/redis/**'
 
 'module: zookeeper':
   - changed-files:
-      - any-glob-to-any-file: 'cosid-zookeeper/**'
+      - any-glob-to-any-file: 'store/zookeeper/**'
 
 'module: mongo':
   - changed-files:
-      - any-glob-to-any-file: 'cosid-mongo/**'
+      - any-glob-to-any-file: 'store/mongo/**'
 
-'module: proxy':
+'module: remote':
   - changed-files:
-      - any-glob-to-any-file: 'proxy/**'
+      - any-glob-to-any-file: 'store/remote/**'
+
+'module: server':
+  - changed-files:
+      - any-glob-to-any-file: 'server/**'
 
 'module: spring-boot':
   - changed-files:
-      - any-glob-to-any-file: 'cosid-spring-boot-starter/**'
+      - any-glob-to-any-file: 'spring/**'
 
 'module: integrations':
   - changed-files:
-      - any-glob-to-any-file:
-          - 'cosid-jackson/**'
-          - 'cosid-mybatis/**'
-          - 'cosid-axon/**'
-          - 'cosid-activiti/**'
-          - 'cosid-flowable/**'
+      - any-glob-to-any-file: 'integrations/**'
+
+'module: extras':
+  - changed-files:
+      - any-glob-to-any-file: 'extras/**'
+
+'module: migration':
+  - changed-files:
+      - any-glob-to-any-file: 'migration/**'
 
 'module: bom':
   - changed-files:
       - any-glob-to-any-file:
-          - 'cosid-bom/**'
-          - 'cosid-dependencies/**'
+          - 'bom/**'
           - 'gradle/libs.versions.toml'
 
 'area: test':
   - changed-files:
       - any-glob-to-any-file:
-          - 'cosid-test/**'
-          - 'cosid-mod-test/**'
+          - 'store/tck/**'
+          - 'smoke/**'
           - '**/src/test/**'
 
 'area: benchmark':
   - changed-files:
       - any-glob-to-any-file:
-          - 'cosid-benchmark/**'
+          - 'benchmark/**'
           - '**/src/jmh/**'
 
 'area: example':
@@ -81,18 +85,18 @@
   - changed-files:
       - any-glob-to-any-file:
           - 'documentation/**'
-          - 'document/**'
           - 'docs/**'
-          - 'wiki/**'
           - '**/*.md'
 
 'area: build':
   - changed-files:
       - any-glob-to-any-file:
           - '**/*.gradle.kts'
+          - 'build-logic/**'
           - 'gradle/**'
           - 'gradle.properties'
           - 'config/**'
+          - 'scripts/**'
 
 'area: ci':
   - changed-files:

@@ -52,8 +52,10 @@ final class Grants {
         index = 0;
         for (ServerProperties.Client client : auth.clients()) {
             String at = "clients[" + index + "]";
-            String name = client.name() == null || client.name().isBlank() ? at : client.name();
             requireToken(client.token(), at + ".token", seen);
+            requireEntries(client.namespaces(), at + ".namespaces");
+            requireEntries(client.keyPrefixes(), at + ".key-prefixes");
+            String name = client.name() == null || client.name().isBlank() ? at : client.name();
             if (client.namespaces().isEmpty() && client.keyPrefixes().isEmpty()) {
                 throw new IllegalStateException(ServerProperties.PREFIX + ".auth." + at + " (" + name + "): give it namespaces or key-prefixes");
             }
@@ -65,6 +67,20 @@ final class Grants {
                 + ".auth.tokens or " + ServerProperties.PREFIX + ".auth.clients, or " + ServerProperties.PREFIX + ".auth.allow-anonymous=true");
         }
         return new Grants(entries, entries.isEmpty());
+    }
+
+    private static void requireEntries(List<String> values, String at) {
+        int index = 0;
+        for (String value : values) {
+            String path = ServerProperties.PREFIX + ".auth." + at + "[" + index + "]";
+            if (value == null || value.isBlank()) {
+                throw new IllegalArgumentException(path + " must not be blank");
+            }
+            if (value.contains("${")) {
+                throw new IllegalArgumentException(path + " holds an unresolved placeholder ${...}: set the variable it names");
+            }
+            index++;
+        }
     }
 
     private static void requireToken(String token, String at, Set<String> seen) {

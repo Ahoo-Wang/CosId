@@ -93,9 +93,9 @@ final class ZookeeperRangeStore implements RangeStore {
         // One round trip while no other client wrote the key since this store did: setData at the version it saw, which
         // matches only while the node still holds the value seen (a seal or another reserve changes the version).
         Seen last = seen.get(path);
-        if (last != null && last.contended == 0) {
+        if (last != null && last.contended == 0 && last.next <= Long.MAX_VALUE - size) {
             long start = last.next;
-            byte[] data = new Value(next(key, start, size), false).bytes();
+            byte[] data = new Value(start + size, false).bytes();
             int version = last.version;
             CuratorEvent write = zk.call(RESERVE, path, deadline,
                 callback -> zk.client().setData().withVersion(version).inBackground(callback).forPath(path, data));

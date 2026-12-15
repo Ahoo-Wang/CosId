@@ -191,8 +191,8 @@ public final class JdbcSource implements SourceReader {
     @Override
     public long now() {
         try (Connection connection = connect(location)) {
-            String now = JdbcDialects.detect(connection, JdbcSource.class.getClassLoader()).nowMillis();
-            try (PreparedStatement select = connection.prepareStatement("select " + now); ResultSet rs = select.executeQuery()) {
+            String now = JdbcDialects.detect(connection, JdbcSource.class.getClassLoader()).selectNowMillis();
+            try (PreparedStatement select = connection.prepareStatement(now); ResultSet rs = select.executeQuery()) {
                 rs.next();
                 return rs.getLong(1);
             }

@@ -203,7 +203,7 @@ public final class ZookeeperTarget implements TargetAdmin {
             int live = 0;
             long minNextFloor = Long.MAX_VALUE;
             for (Node node : readAll(slotPaths(namespace, limit))) {
-                if (node.data() == null) {
+                if (node.data() == null || node.data().length == 0) {
                     continue;
                 }
                 count++;
@@ -280,6 +280,10 @@ public final class ZookeeperTarget implements TargetAdmin {
             for (Node node : readAll(paths)) {
                 if (node.data() == null) {
                     writes.add(client.transactionOp().create().forPath(node.path(), Slot.free(nextFloor)));
+                    continue;
+                }
+                if (node.data().length == 0) {
+                    writes.add(client.transactionOp().setData().withVersion(node.stat().getVersion()).forPath(node.path(), Slot.free(nextFloor)));
                     continue;
                 }
                 Slot slot = Slot.parse(node.data());
@@ -409,6 +413,9 @@ public final class ZookeeperTarget implements TargetAdmin {
          * lowers its ceiling, and the ceiling, the next holder's floor, is at least {@code nextFloor}.
          */
         byte[] raised(long mtime, long nextFloor) {
+            if (lines.isEmpty()) {
+                return free(nextFloor);
+            }
             Map<String, String> raised = new LinkedHashMap<>(lines);
             raised.put("nextFloor", Long.toString(Math.max(number("nextFloor"), nextFloor)));
             if (held()) {

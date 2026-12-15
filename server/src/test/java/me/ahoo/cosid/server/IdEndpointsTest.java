@@ -71,7 +71,9 @@ class IdEndpointsTest {
             "cosid.generators.bill.period=YEAR_MONTH_DAY",
             "cosid.generators.off.strategy=segment",
             "cosid.generators.off.store=mem",
-            "cosid.generators.off.disabled=true");
+            "cosid.generators.off.disabled=true",
+            "cosid.generators[eshop-ordering.order].strategy=segment",
+            "cosid.generators[eshop-ordering.order].store=mem");
     }
 
     @AfterAll
@@ -194,6 +196,16 @@ class IdEndpointsTest {
         assertError(RemoteApi.IDS + "?count=0", 400, RemoteApi.BAD_REQUEST);
         assertError(RemoteApi.IDS + "?count=51", 400, RemoteApi.BAD_REQUEST);
         assertError(RemoteApi.IDS + "?count=x", 400, RemoteApi.BAD_REQUEST);
+    }
+
+    @Test
+    void dottedGeneratorName() {
+        JsonNode ids = ok(RemoteApi.IDS + "/eshop-ordering.order?count=3", TestServer.TOKEN).get("ids");
+        assertEquals(3, ids.size());
+        assertThat(ids.get(1).asLong(), greaterThan(ids.get(0).asLong()));
+        JsonNode strings = ok(RemoteApi.IDS + "/eshop-ordering.order/strings?count=2", SERVICE).get("ids");
+        assertEquals(2, strings.size());
+        assertTrue(!strings.get(0).asString().isEmpty());
     }
 
     @Test

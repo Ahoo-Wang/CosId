@@ -93,6 +93,18 @@ cosid:
       codec: [ { radix: { radix: 62 } } ]
 ```
 
+## 按时间有序的 UUID（无需存储或机器号槽位）
+
+```yaml
+cosid:
+  generators:
+    event-id:
+      strategy: uuidv7                                                    # RFC 9562 UUIDv7，实例内单调递增
+```
+
+通过 `UuidV7Generator.generateUuid()`（或 `@CosId` `UUID` 字段）获取 `UUID`，或通过 `runtime.text("event-id")`
+（或 `@CosId` `String` 字段）获取规范的 36 字符文本。
+
 ## 秒级精度 ID
 
 ```yaml

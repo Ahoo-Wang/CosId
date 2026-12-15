@@ -81,6 +81,9 @@ public record Plan(String format, String createdAt, String namespace, StoreLocat
             if (bits < 1 || bits > 20) {
                 throw new IllegalArgumentException("slot bits must be in [1, 20]: " + bits);
             }
+            if (toleranceMillis < 0) {
+                throw new IllegalArgumentException("--tolerance must not be negative: " + toleranceMillis + "ms");
+            }
             if (slotOffset < 0) {
                 throw new IllegalArgumentException("the slot offset must not be negative: " + slotOffset);
             }

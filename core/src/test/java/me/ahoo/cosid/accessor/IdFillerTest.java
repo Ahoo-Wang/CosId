@@ -18,6 +18,7 @@ import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.is;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -58,6 +59,7 @@ import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.NoSuchElementException;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -99,6 +101,7 @@ class IdFillerTest {
                 .codec(new GroupedCodecSpec.DatePrefix("-", List.of(new CodecSpec.Radix(10, 4, true))))
                 .build())
             .generator("first", GeneratorSpec.Segment.builder("db").batch(BatchPolicy.DEFAULT).codec(List.of()).build())
+            .generator("uuid", GeneratorSpec.UuidV7.builder().build())
             .generator("off", new GeneratorSpec.Disabled(GeneratorSpec.Segment.builder("db").batch(BatchPolicy.DEFAULT).codec(List.of()).build()))
             .build();
         RuntimeOptions defaults = RuntimeOptions.defaults();
@@ -282,6 +285,48 @@ class IdFillerTest {
         BillString bill = new BillString();
         filler.fill(bill);
         assertThat(bill.id, startsWith(Period.YEAR.keyOf(java.time.Instant.now(), ZoneOffset.UTC) + "-"));
+    }
+
+    static class UuidField {
+        @CosId("uuid")
+        private UUID id;
+
+        public UUID getId() {
+            return id;
+        }
+
+        public void setId(UUID id) {
+            this.id = id;
+        }
+    }
+
+    static class UuidFromSegment {
+        @CosId("order")
+        UUID id;
+    }
+
+    static class UuidFromDisabled {
+        @CosId("off")
+        UUID id;
+    }
+
+    @Test
+    void uuidUsesAUuidV7Generator() {
+        UuidField entity = new UuidField();
+        filler.fill(entity);
+        assertThat(entity.getId(), notNullValue());
+        assertThat(entity.getId().version(), is(7));
+        assertThat(entity.getId().variant(), is(2));
+
+        UUID preset = UUID.randomUUID();
+        UuidField kept = new UuidField();
+        kept.setId(preset);
+        filler.fill(kept);
+        assertThat(kept.getId(), is(preset));
+
+        IllegalStateException wrongStrategy = assertThrows(IllegalStateException.class, () -> filler.fill(new UuidFromSegment()));
+        assertThat(wrongStrategy.getMessage(), containsString("requires a uuidv7 generator"));
+        assertThrows(GeneratorDisabledException.class, () -> filler.fill(new UuidFromDisabled()));
     }
 
     @CosId(value = "order", field = "orderId")
@@ -565,7 +610,7 @@ class IdFillerTest {
         assertThat(assertThrows(IllegalStateException.class, () -> filler.fill(new MissingField())).getMessage(),
             containsString("names field [nope], which it does not have"));
         assertThat(assertThrows(IllegalStateException.class, () -> filler.fill(new Unsupported())).getMessage(),
-            containsString("only long, Long, int, Integer and String are supported"));
+            containsString("only long, Long, int, Integer, String and UUID are supported"));
         assertThat(assertThrows(IllegalStateException.class, () -> filler.fill(new FinalId())).getMessage(),
             containsString("is final and has no setter"));
         assertThrows(NoSuchElementException.class, () -> filler.fill(new UnknownGenerator()));

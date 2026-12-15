@@ -19,6 +19,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import io.lettuce.core.RedisCommandExecutionException;
+import io.lettuce.core.RedisConnectionException;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.api.StatefulRedisConnection;
@@ -187,5 +188,29 @@ class ClusterRedirectTest {
         assertEquals(Optional.empty(), LettuceRedisScripts.Redirect.of(new RedisCommandExecutionException("ERR MOVED nothing")));
         assertEquals(Optional.empty(), LettuceRedisScripts.Redirect.of(new RedisCommandExecutionException("MOVED 3999 nowhere")));
         assertEquals(Optional.empty(), LettuceRedisScripts.Redirect.of(new IllegalStateException("MOVED 3999 10.0.0.2:6380")));
+    }
+
+    @Test
+    void connectionFailureAndMissingNodeRefreshTopologyWithoutRetryingWrites() {
+        Node dead = new Node("dead", 7000, command -> new RedisConnectionException("Unable to connect"));
+        AtomicInteger refreshes = new AtomicInteger();
+        LettuceRedisScripts scripts = LettuceRedisScripts.of(cluster(dead), Duration.ofSeconds(1), 1, refreshes::incrementAndGet);
+        assertThrows(RedisStoreException.class, () -> eval(scripts));
+        assertEquals(List.of("evalsha"), dead.commands, "connection failures are never retried on writes");
+        assertEquals(1, refreshes.get(), "connection failure triggers topology refresh");
+
+        Node scriptError = new Node("err", 7000, redirecting("ERR bad arg"));
+        LettuceRedisScripts other = LettuceRedisScripts.of(cluster(scriptError), Duration.ofSeconds(1), 1, refreshes::incrementAndGet);
+        assertThrows(RedisStoreException.class, () -> eval(other));
+        assertEquals(1, refreshes.get(), "non-connection script errors do not trigger topology refresh");
+
+        Partitions empty = new Partitions();
+        @SuppressWarnings("unchecked")
+        StatefulRedisClusterConnection<String, String> uncovered = (StatefulRedisClusterConnection<String, String>) Proxy.newProxyInstance(
+            ClusterRedirectTest.class.getClassLoader(), new Class<?>[] {StatefulRedisClusterConnection.class},
+            (proxy, method, args) -> "getPartitions".equals(method.getName()) ? empty : null);
+        LettuceRedisScripts missing = LettuceRedisScripts.of(uncovered, Duration.ofSeconds(1), 1, refreshes::incrementAndGet);
+        assertThrows(RedisStoreException.class, () -> eval(missing));
+        assertEquals(2, refreshes.get(), "uncovered slot triggers topology refresh");
     }
 }

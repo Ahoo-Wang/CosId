@@ -34,6 +34,7 @@ import me.ahoo.cosid.store.Store;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -314,6 +315,7 @@ class ApplyGuardsTest extends MigrationScenarioTest {
         assertThat(shared.slots().slotOffset(), is(offset));
         assertThat(shared.warnings(), hasItem(containsString("4.x can hand out " + headroom + " more machine ids")));
         assertThat(shared.warnings(), not(hasItem(containsString("LOW HEADROOM"))));
+        assertThat(report.toString(StandardCharsets.UTF_8), containsString("4.x hard cap " + (1L << 20)));
         String planJson = Files.readString(sharedPlan);
         assertThat(planJson, containsString("\"headroom\" : " + headroom));
         assertThat(planJson, containsString("\"guaranteed\" : false"));
@@ -504,5 +506,137 @@ class ApplyGuardsTest extends MigrationScenarioTest {
         Path plan = dir.resolve("plan.json");
         Files.writeString(plan, Files.readString(plan) + "\n");
         assertThat(String.join("\n", verify()), containsString("another plan"));
+    }
+
+    @Test
+    void advancingBeyondSealGapBetweenPlanAndApplyDoesNotCauseDuplicateIds() {
+        // MIG-01: 4.x legitimately advancing beyond plan.lastMaxId + sealGap before stopping must never be
+        // mistaken for a prior seal (which would subtract sealGap and cause 5.0 to issue duplicate ids).
+        long planned = writer.segment(namespace, "order", 0, 10_000, 5);
+        assertThat(planned, is(50_000L));
+        Plan plan = plan(migration());
+        assertThat(plan.segments().get(0).lastMaxId(), is(50_000L));
+
+        // 4.x advances past 50_000 + sealGap (100_000) before stopping.
+        long advanced = writer.segment(namespace, "order", 0, 10_000, 12);
+        assertThat(advanced, is(170_000L));
+
+        Path planPath = dir.resolve("plan.json");
+        Path resultPath = dir.resolve("apply-result.json");
+        Migration.ApplyOptions applyOptions = new Migration.ApplyOptions(planPath, true, Duration.ZERO, 0, Duration.ZERO, true, 100_000L, resultPath,
+            Map.of(), Map.of(), layout(), null);
+        ApplyResult result = migration().apply(applyOptions);
+        ApplyResult.SegmentResult segment = result.segments().get(0);
+        assertThat("4.x advance is never mistaken for a prior seal", segment.lastMaxId(), is(170_000L));
+        assertThat(segment.sealedAt(), is(270_000L));
+        assertThat(segment.targetNext(), is(170_001L));
+        assertThat(result.warnings(), not(hasItem(containsString("already sealed"))));
+        try (TargetAdmin admin = Targets.open(target.location())) {
+            assertThat(admin.range(namespace + "/order").orElseThrow().next(), is(170_001L));
+        }
+        assertThat(verify(), empty());
+
+        // Re-running with a different --seal-gap recognizes the explicit seal checkpoint and preserves lastMaxId.
+        Migration.ApplyOptions retry = new Migration.ApplyOptions(planPath, true, Duration.ZERO, 0, Duration.ZERO, true, 200_000L, resultPath,
+            Map.of(), Map.of(), layout(), null);
+        ApplyResult second = migration().apply(retry);
+        assertThat(second.segments().get(0).lastMaxId(), is(170_000L));
+        assertThat(second.segments().get(0).sealedAt(), is(270_000L));
+        assertThat(second.segments().get(0).targetNext(), is(170_001L));
+        assertThat(second.warnings(), hasItem(containsString("already sealed")));
+        assertThat(verify(), empty());
+    }
+
+    @Test
+    void rollingSharedNamespaceRefusesSegmentsInPlanAndApply() throws IOException {
+        // MIG-08: a rolling shared-namespace migration leaves 4.x running and cannot safely migrate segments.
+        String global = "global-" + namespace;
+        writer.machines(global, 2, 10);
+        writer.segment(global, "order", 0, 10, 1);
+        Path layout = generatorLayout(true, global);
+        Path sharedPlan = dir.resolve("shared-plan.json");
+
+        MigrationAbortedException planAborted = assertThrows(MigrationAbortedException.class, () -> migration().plan(new Migration.PlanOptions(
+            source.sourceLocation(), target.location(), null, null, global, layout, null, null, Duration.ofSeconds(1), Duration.ZERO, Map.of(), Map.of(),
+            sharedPlan)));
+        assertThat(planAborted.getMessage(), containsString("--slot-offset 0"));
+
+        // Migrating at once (--slot-offset 0) is allowed when every service is stopped.
+        Plan stopped = migration().plan(new Migration.PlanOptions(source.sourceLocation(), target.location(), null, null, global, layout, null, null,
+            Duration.ofSeconds(1), Duration.ZERO, Map.of(), Map.of(), sharedPlan, 0));
+        assertThat(stopped.shared().rolling(), is(false));
+        assertThat(stopped.segments().size(), is(1));
+
+        // If a segment key appears after a rolling plan was generated, rolling apply also refuses.
+        String global2 = "global2-" + namespace;
+        writer.machines(global2, 2, 10);
+        Path layout2 = generatorLayout(true, global2);
+        Path sharedPlan2 = dir.resolve("shared-plan2.json");
+        Plan rollingPlan = migration().plan(new Migration.PlanOptions(source.sourceLocation(), target.location(), null, null, global2, layout2, null, null,
+            Duration.ofSeconds(1), Duration.ZERO, Map.of(), Map.of(), sharedPlan2));
+        assertThat(rollingPlan.shared().rolling(), is(true));
+        writer.segment(global2, "late", 0, 10, 1);
+        MigrationAbortedException applyAborted = assertThrows(MigrationAbortedException.class, () -> migration().apply(new Migration.ApplyOptions(
+            sharedPlan2, false, Duration.ZERO, 0, Duration.ZERO, true, Migration.DEFAULT_SEAL_GAP, dir.resolve("shared-result2.json"), Map.of(), Map.of(),
+            layout2, null)));
+        assertThat(applyAborted.getMessage(), containsString("--slot-offset 0"));
+    }
+
+    @Test
+    void undeclaredDottedSegmentKeyStillWarnsWithLayoutConfig() throws IOException {
+        // MIG-09: with --layout-config, a dotted segment key not declared in legacy.segments() still warns.
+        writer.segment(namespace, "order", 0, 10, 1);
+        writer.segment(namespace, "shop.bill", 0, 10, 1);
+        writer.segment(namespace, "other.invoice", 0, 10, 1);
+        Path layout = layout("""
+            cosid:
+              namespace: NS
+              segment:
+                enabled: true
+                share: { enabled: false }
+                distributor: { type: jdbc }
+                provider:
+                  order: {}
+                  "[shop.bill]": {}
+            """);
+        Plan plan = plan(layout, null, null, Map.of());
+        assertThat(plan.warnings(), hasItem(containsString("4.x key [" + namespace + ".other.invoice] is not declared in --layout-config")));
+        assertThat(plan.warnings(), not(hasItem(containsString("shop.bill"))));
+    }
+
+    @Test
+    void verifyChecksEverySealedSourceKeyWhenTwoKeysMapToOneTarget() {
+        // MIG-10: both colliding source keys are recorded in apply-result.json so verify detects growth on either.
+        writer.segment(namespace, "a", 0, 10, 5);
+        long higher = writer.segment(namespace, "b", 0, 10, 10);
+        migration().plan(new Migration.PlanOptions(source.sourceLocation(), target.location(), namespace, null, null, null, Duration.ofSeconds(1),
+            Duration.ZERO, Map.of("a", "order", "b", "order"), Map.of(), dir.resolve("plan.json")));
+        ApplyResult result = migration().apply(new Migration.ApplyOptions(dir.resolve("plan.json"), true, Duration.ZERO, 0, Duration.ZERO, true,
+            Migration.DEFAULT_SEAL_GAP, dir.resolve("apply-result.json"), Map.of(), Map.of(), null, null));
+        assertThat(result.segments().size(), is(2));
+        try (TargetAdmin admin = Targets.open(target.location())) {
+            assertThat(admin.range(namespace + "/order").orElseThrow().next(), is(higher + 1));
+        }
+        assertThat(verify(), empty());
+
+        // Growing the losing source key is caught by verify.
+        writer.segment(namespace, "a", 0, 10, 1);
+        assertThat(verify(), hasItem(containsString(namespace + ".a] grew")));
+    }
+
+    @Test
+    void negativeDurationsAreRejected() {
+        // MIG-12: negative --tolerance, --source-skew, and --observe are rejected up front.
+        writer.segment(namespace, "order", 0, 10, 1);
+        assertThrows(IllegalArgumentException.class, () -> migration().plan(new Migration.PlanOptions(source.sourceLocation(), target.location(), namespace,
+            null, null, null, Duration.ofSeconds(-1), Duration.ZERO, Map.of(), Map.of(), dir.resolve("plan.json"))));
+        assertThrows(IllegalArgumentException.class, () -> migration().plan(new Migration.PlanOptions(source.sourceLocation(), target.location(), namespace,
+            null, null, null, Duration.ofSeconds(1), Duration.ofMillis(-1), Map.of(), Map.of(), dir.resolve("plan.json"))));
+        plan(migration());
+        assertThrows(IllegalArgumentException.class, () -> migration().apply(new Migration.ApplyOptions(dir.resolve("plan.json"), true,
+            Duration.ofSeconds(-1), 0, Duration.ZERO, true, Migration.DEFAULT_SEAL_GAP, dir.resolve("apply-result.json"), Map.of(), Map.of(), layout(),
+            null)));
+        assertThrows(IllegalArgumentException.class, () -> migration().apply(new Migration.ApplyOptions(dir.resolve("plan.json"), true, Duration.ZERO, 0,
+            Duration.ofMillis(-1), true, Migration.DEFAULT_SEAL_GAP, dir.resolve("apply-result.json"), Map.of(), Map.of(), layout(), null)));
     }
 }

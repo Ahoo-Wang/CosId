@@ -15,6 +15,7 @@ package me.ahoo.cosid.store.redis;
 
 import io.lettuce.core.RedisCommandExecutionException;
 import io.lettuce.core.RedisCommandTimeoutException;
+import io.lettuce.core.RedisConnectionException;
 import io.lettuce.core.RedisException;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisNoScriptException;
@@ -25,7 +26,10 @@ import io.lettuce.core.cluster.SlotHash;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import io.lettuce.core.cluster.models.partitions.RedisClusterNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.io.IOException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
@@ -54,6 +58,7 @@ import java.util.function.Supplier;
  * retried: whether a write ran is unknown then.
  */
 public final class LettuceRedisScripts implements RedisScripts {
+    private static final Logger log = LoggerFactory.getLogger(LettuceRedisScripts.class);
     /** The redirects one call follows: a slot moved, then migrating, is two. */
     static final int MAX_REDIRECTS = 2;
     private final Targets targets;
@@ -125,9 +130,16 @@ public final class LettuceRedisScripts implements RedisScripts {
             public Target of(String key) {
                 RedisClusterNode node = connection.getPartitions().getPartitionBySlot(SlotHash.getSlot(key));
                 if (node == null) {
+                    refresh(refreshTopology);
                     throw new RedisStoreException("No Redis Cluster node serves the key " + key);
                 }
-                StatefulRedisConnection<String, String> nodeConnection = connection.getConnection(node.getNodeId());
+                StatefulRedisConnection<String, String> nodeConnection;
+                try {
+                    nodeConnection = connection.getConnection(node.getNodeId());
+                } catch (RedisException e) {
+                    refresh(refreshTopology);
+                    throw new RedisStoreException("Redis failed: " + e.getMessage(), e);
+                }
                 return new Target(nodeConnection.async(), nodeConnection.async(), false);
             }
 
@@ -139,6 +151,11 @@ public final class LettuceRedisScripts implements RedisScripts {
                 }
                 StatefulRedisConnection<String, String> nodeConnection = connection.getConnection(redirect.host(), redirect.port());
                 return new Target(nodeConnection.async(), nodeConnection.async(), redirect.ask());
+            }
+
+            @Override
+            public void onConnectionFailure() {
+                refresh(refreshTopology);
             }
         }, timeout, replicas);
     }
@@ -210,27 +227,58 @@ public final class LettuceRedisScripts implements RedisScripts {
         String[] argArray = args.toArray(String[]::new);
         // Every store script names keys, and they share a hash tag: the first one picks the node.
         Target target = targets.of(keys.get(0));
-        List<Object> reply;
-        for (int redirects = 0; ; redirects++) {
-            try {
-                reply = script(target, sha, script, keyArray, argArray);
-                break;
-            } catch (RedisStoreException e) {
-                // MOVED and ASK: Redis did not run the script, so running it where they point is safe.
-                Optional<Redirect> redirect = Redirect.of(e.getCause());
-                if (redirect.isEmpty() || redirects == MAX_REDIRECTS) {
-                    throw e;
+        try {
+            List<Object> reply;
+            for (int redirects = 0; ; redirects++) {
+                try {
+                    reply = script(target, sha, script, keyArray, argArray);
+                    break;
+                } catch (RedisStoreException e) {
+                    // MOVED and ASK: Redis did not run the script, so running it where they point is safe.
+                    Optional<Redirect> redirect = Redirect.of(e.getCause());
+                    if (redirect.isEmpty() || redirects == MAX_REDIRECTS) {
+                        throw e;
+                    }
+                    target = targets.redirected(redirect.get());
                 }
-                target = targets.redirected(redirect.get());
             }
-        }
-        if (replicas > 0) {
-            long acknowledged = await(target.server().waitForReplication(replicas, waitMillis(timeout)), timeout.multipliedBy(2));
-            if (acknowledged < replicas) {
-                throw new RedisStoreException("The write was acknowledged by " + acknowledged + " of " + replicas + " replicas within " + timeout);
+            if (replicas > 0) {
+                long acknowledged = await(target.server().waitForReplication(replicas, waitMillis(timeout)), timeout.multipliedBy(2));
+                if (acknowledged < replicas) {
+                    throw new RedisStoreException("The write was acknowledged by " + acknowledged + " of " + replicas + " replicas within " + timeout);
+                }
             }
+            return reply;
+        } catch (RedisStoreException e) {
+            if (isConnectionFailure(e.getCause())) {
+                targets.onConnectionFailure();
+            }
+            throw e;
+        } catch (RedisException e) {
+            if (isConnectionFailure(e)) {
+                targets.onConnectionFailure();
+            }
+            throw new RedisStoreException("Redis failed: " + e.getMessage(), e);
         }
-        return reply;
+    }
+
+    static boolean isConnectionFailure(Throwable cause) {
+        Throwable current = cause;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (current instanceof RedisConnectionException || current instanceof IOException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    private static void refresh(Runnable refreshTopology) {
+        try {
+            refreshTopology.run();
+        } catch (RuntimeException e) {
+            log.debug("Redis Cluster topology refresh failed", e);
+        }
     }
 
     /**
@@ -302,6 +350,9 @@ public final class LettuceRedisScripts implements RedisScripts {
         Target of(String key);
 
         Target redirected(Redirect redirect);
+
+        default void onConnectionFailure() {
+        }
 
         static Targets fixed(Target target) {
             return new Targets() {

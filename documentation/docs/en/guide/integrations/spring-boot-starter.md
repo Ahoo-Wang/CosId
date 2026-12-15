@@ -55,7 +55,8 @@ cosid:
       store: db
       disabled: true          # declared, not created: its bean throws GeneratorDisabledException
   metrics:
-    generated: false
+    generated:
+      enabled: false
 ```
 
 Every property and default: [configuration reference](../../reference/config/basic.md).

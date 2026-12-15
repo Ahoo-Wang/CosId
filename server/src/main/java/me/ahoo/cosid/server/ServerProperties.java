@@ -18,6 +18,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 import org.springframework.boot.context.properties.bind.Name;
 
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
 
@@ -121,6 +123,8 @@ public record ServerProperties(String store,
                        @DefaultValue List<String> tokens,
                        @DefaultValue List<Client> clients,
                        @DefaultValue({"/actuator/health", "/actuator/health/**"}) List<String> publicPaths) {
+        static final List<String> DEFAULT_PUBLIC_PATHS = List.of("/actuator/health", "/actuator/health/**");
+
         public Auth {
             tokens = List.copyOf(Objects.requireNonNull(tokens, "tokens"));
             clients = List.copyOf(Objects.requireNonNull(clients, "clients"));
@@ -140,8 +144,8 @@ public record ServerProperties(String store,
      */
     public record Client(String name, String token, @DefaultValue List<String> namespaces, @DefaultValue List<String> keyPrefixes) {
         public Client {
-            namespaces = List.copyOf(Objects.requireNonNull(namespaces, "namespaces"));
-            keyPrefixes = List.copyOf(Objects.requireNonNull(keyPrefixes, "keyPrefixes"));
+            namespaces = Collections.unmodifiableList(new ArrayList<>(Objects.requireNonNull(namespaces, "namespaces")));
+            keyPrefixes = Collections.unmodifiableList(new ArrayList<>(Objects.requireNonNull(keyPrefixes, "keyPrefixes")));
         }
     }
 

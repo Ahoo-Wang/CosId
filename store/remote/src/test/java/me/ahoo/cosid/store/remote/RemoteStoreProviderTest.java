@@ -30,6 +30,7 @@ import org.junit.jupiter.api.Test;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Map;
+import java.util.Optional;
 import java.util.ServiceLoader;
 
 class RemoteStoreProviderTest {
@@ -48,8 +49,14 @@ class RemoteStoreProviderTest {
         assertFalse(RemoteStoreProvider.plainToRemote(URI.create("http://[::1]:8688")));
         assertFalse(RemoteStoreProvider.plainToRemote(URI.create("HTTP://cosid.localhost:8688")));
         assertTrue(RemoteStoreProvider.plainToRemote(URI.create("http:cosid-server")));
+        assertTrue(RemoteStoreProvider.shouldWarnPlainToken(Optional.of("secret"), URI.create("http://cosid-server.cosid.svc:8688")));
+        assertFalse(RemoteStoreProvider.shouldWarnPlainToken(Optional.of("   "), URI.create("http://cosid-server.cosid.svc:8688")));
+        assertFalse(RemoteStoreProvider.shouldWarnPlainToken(Optional.empty(), URI.create("http://cosid-server.cosid.svc:8688")));
         try (Store store = new RemoteStoreProvider().open(config(Map.of("baseUrl", "http://cosid-server.cosid.svc:8688", "token", "t")))) {
             assertEquals(URI.create("http://cosid-server.cosid.svc:8688"), assertInstanceOf(RemoteStore.class, store).baseUrl());
+        }
+        try (Store store = new RemoteStoreProvider().open(config(Map.of("baseUrl", "HTTPS://cosid-server.cosid.svc:8688", "token", "   ")))) {
+            assertEquals(URI.create("HTTPS://cosid-server.cosid.svc:8688"), assertInstanceOf(RemoteStore.class, store).baseUrl());
         }
     }
 
@@ -75,6 +82,9 @@ class RemoteStoreProviderTest {
         assertThat(assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of()))).getMessage(), containsString("options.baseUrl"));
         assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", " "))));
         assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", "ftp://host"))));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", "httpx://host"))));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", "http://"))));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", "http:cosid-server"))));
         assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", "localhost:8688"))));
         assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", "http://h", "connectTimeout", "0s"))));
         assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("baseUrl", "http://h", "requestTimeout", "soon"))));

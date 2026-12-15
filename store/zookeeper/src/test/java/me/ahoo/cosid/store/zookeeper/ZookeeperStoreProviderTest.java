@@ -103,6 +103,18 @@ class ZookeeperStoreProviderTest {
     }
 
     @Test
+    void rejectsNonPositiveTimeoutsAndNegativeRetries() {
+        ZookeeperStoreProvider provider = new ZookeeperStoreProvider();
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("sessionTimeout", "0ms"), Optional.empty())));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("sessionTimeout", Duration.ofSeconds(-1)), Optional.empty())));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("connectionTimeout", "0s"), Optional.empty())));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("blockUntilConnectedWait", Duration.ZERO), Optional.empty())));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("retry.baseSleepTime", Duration.ofMillis(-1)), Optional.empty())));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("retry.maxSleep", Duration.ofMillis(-1)), Optional.empty())));
+        assertThrows(IllegalArgumentException.class, () -> provider.open(config(Map.of("retry.maxRetries", -1), Optional.empty())));
+    }
+
+    @Test
     void failsWhenNoServerAnswers() {
         Map<String, Object> options = Map.of("connectString", "127.0.0.1:" + InstanceSpec.getRandomPort(), "blockUntilConnectedWait", "200ms");
         assertThrows(CosIdException.class, () -> new ZookeeperStoreProvider().open(config(options, Optional.empty())));

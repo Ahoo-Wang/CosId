@@ -11,8 +11,8 @@
 # limitations under the License.
 #
 
-# The cosid-server image (08-remote.md §4). Pull requests build and smoke-test it in the "Server" job of
-# integration-test.yml; this workflow only pushes, from main and from release tags.
+# The cosid-server image (08-remote.md §4): verified (tag check, :server:check, local image liveness smoke test)
+# before pushing multi-arch images from main, release tags, or manual dispatch.
 name: Docker Image Deploy
 on:
   push:
@@ -27,6 +27,10 @@ on:
       - 'examples/**'
       - 'skills/**'
   workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional image tag (defaults to the current branch name or release tag)'
+        required: false
 
 permissions:
   contents: read
@@ -36,8 +40,79 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    name: Verify cosid-server
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      redis:
+        image: redis:8.10-alpine
+        ports:
+          - 6379:6379
+    env:
+      COSID_TEST_REDIS_URI: redis://localhost:6379
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Verify release tag
+        if: startsWith(github.ref, 'refs/tags/')
+        run: |
+          version=$(grep '^version=' gradle.properties | cut -d= -f2)
+          if [ "${GITHUB_REF_NAME}" != "v${version}" ]; then
+            echo "::error::Release tag ${GITHUB_REF_NAME} does not match version=${version} in gradle.properties (expected v${version})"
+            exit 1
+          fi
+          if [[ "${version}" == *-SNAPSHOT ]]; then
+            echo "::error::Refusing to publish SNAPSHOT version=${version} on tag ${GITHUB_REF_NAME}"
+            exit 1
+          fi
+          if ! echo "${version}" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::version=${version} is not a semantic version"
+            exit 1
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: 'temurin'
+          cache: gradle
+
+      - name: Check server
+        run: scripts/gradle-retry.sh :server:check
+
+      - name: Build local Docker image
+        run: ./gradlew :server:dockerImage
+
+      - name: Smoke test Docker image
+        run: |
+          version=$(grep '^version=' gradle.properties | cut -d= -f2)
+          docker run -d --name cosid-server-verify --network host \
+            -e COSID_STORES_MAIN_TYPE=redis -e COSID_STORES_MAIN_OPTIONS_URI=redis://localhost:6379 \
+            -e COSID_SERVER_AUTH_TOKENS_0=verify-token-0123456789 "ahoowang/cosid-server:${version}"
+          ready=false
+          for i in $(seq 1 60); do
+            if curl -fsS http://localhost:8688/actuator/health/liveness; then
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "true" ]; then
+            echo "::error::cosid-server did not pass /actuator/health/liveness within 60s"
+            docker logs cosid-server-verify || true
+            exit 1
+          fi
+          docker rm -f cosid-server-verify || true
+
+      - name: Server logs
+        if: failure()
+        run: docker logs cosid-server-verify || true
+
   docker-deploy:
     name: Push cosid-server image
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -85,15 +160,31 @@ jobs:
           password: ${{ secrets.ALIYUN_CR_TOKEN }}
 
       # latest moves only with a GA release of major 5 or later: pre-releases (5.0.0-RC1) and pushes to main never
-      # move it, and the 4.x line publishes another image (cosid-proxy).
-      - name: Latest tag
-        id: latest
+      # move it, and the 4.x line publishes another image (cosid-proxy). On workflow_dispatch, supply an explicit tag
+      # or fall back to the sanitized branch name (or edge when not on a branch/tag).
+      - name: Resolve tags
+        id: resolve-tags
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
         run: |
           latest=false
           if [[ "$GITHUB_REF" =~ ^refs/tags/v([0-9]+)\.[0-9]+\.[0-9]+$ ]] && [ "${BASH_REMATCH[1]}" -ge 5 ]; then
             latest=true
           fi
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
+
+          dispatch_tag=""
+          if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ -n "$INPUT_TAG" ]; then
+              dispatch_tag="$INPUT_TAG"
+            elif [[ "$GITHUB_REF" == refs/heads/* ]]; then
+              dispatch_tag="${GITHUB_REF#refs/heads/}"
+              dispatch_tag="${dispatch_tag//\//-}"
+            elif [[ "$GITHUB_REF" != refs/tags/* ]]; then
+              dispatch_tag="edge"
+            fi
+          fi
+          echo "dispatch_tag=$dispatch_tag" >> "$GITHUB_OUTPUT"
 
       - name: Docker meta
         id: meta
@@ -104,12 +195,13 @@ jobs:
             ghcr.io/ahoo-wang/cosid-server
             registry.cn-shanghai.aliyuncs.com/ahoo/cosid-server
           flavor: |
-            latest=${{ steps.latest.outputs.latest }}
+            latest=${{ steps.resolve-tags.outputs.latest }}
           # semver {{major}}.{{minor}} is skipped for pre-releases by metadata-action, so 5.0 never points at an RC.
           tags: |
             type=ref,event=branch
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=${{ steps.resolve-tags.outputs.dispatch_tag }},enable=${{ steps.resolve-tags.outputs.dispatch_tag != '' }}
 
       - name: Build and push
         uses: docker/build-push-action@v7

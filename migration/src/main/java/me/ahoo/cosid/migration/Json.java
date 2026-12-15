@@ -20,11 +20,14 @@ import com.fasterxml.jackson.databind.SerializationFeature;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Objects;
 
 /**
  * {@code plan.json} and {@code apply-result.json}: indented JSON of the records of this package.
@@ -51,6 +54,35 @@ public final class Json {
                 Files.createDirectories(parent);
             }
             Files.writeString(file, MAPPER.writeValueAsString(value) + "\n");
+        } catch (IOException e) {
+            throw new UncheckedIOException("Writing " + file + " failed", e);
+        }
+    }
+
+    /**
+     * Writes a value to a file atomically via a sibling temporary file, so an interruption never leaves a partial file.
+     *
+     * @param file  the file
+     * @param value the value
+     */
+    public static void writeAtomic(Path file, Object value) {
+        try {
+            Path absolute = file.toAbsolutePath();
+            Path parent = Objects.requireNonNull(absolute.getParent(), () -> "No parent directory for " + absolute);
+            Path fileName = Objects.requireNonNull(absolute.getFileName(), () -> "No file name for " + absolute);
+            Files.createDirectories(parent);
+            Path temp = Files.createTempFile(parent, "." + fileName, ".tmp");
+            try {
+                Files.writeString(temp, MAPPER.writeValueAsString(value) + "\n");
+                try {
+                    Files.move(temp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } catch (AtomicMoveNotSupportedException e) {
+                    Files.move(temp, absolute, StandardCopyOption.REPLACE_EXISTING);
+                }
+            } catch (IOException | RuntimeException e) {
+                Files.deleteIfExists(temp);
+                throw e;
+            }
         } catch (IOException e) {
             throw new UncheckedIOException("Writing " + file + " failed", e);
         }

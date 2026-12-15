@@ -127,7 +127,7 @@ public final class JdbcStore implements Store {
                 }
             }
             slots.addMissingColumns(session);
-            addMissingIndex(session.connection(), jdbc.dialect, jdbc.tables);
+            addMissingIndex(session.connection(), jdbc.dialect, jdbc.tables, jdbc.queryTimeoutSeconds);
             return null;
         });
     }
@@ -143,10 +143,17 @@ public final class JdbcStore implements Store {
      * @throws SQLException if creating the index fails and it still does not exist
      */
     public static void addMissingIndex(Connection connection, JdbcDialect dialect, JdbcTables tables) throws SQLException {
+        addMissingIndex(connection, dialect, tables, 0);
+    }
+
+    static void addMissingIndex(Connection connection, JdbcDialect dialect, JdbcTables tables, int queryTimeoutSeconds) throws SQLException {
         if (Jdbc.hasIndex(connection, tables.slot(), LAST_OWNER_INDEX_COLUMNS)) {
             return;
         }
         try (Statement statement = connection.createStatement()) {
+            if (queryTimeoutSeconds > 0) {
+                statement.setQueryTimeout(queryTimeoutSeconds);
+            }
             statement.execute(dialect.createIndex(tables.slot(), tables.lastOwnerIndex(), LAST_OWNER_INDEX_COLUMNS));
         } catch (SQLException e) {
             if (!Jdbc.hasIndex(connection, tables.slot(), LAST_OWNER_INDEX_COLUMNS)) {

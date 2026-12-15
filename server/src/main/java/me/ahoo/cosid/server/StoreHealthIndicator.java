@@ -68,7 +68,17 @@ final class StoreHealthIndicator implements HealthIndicator, AutoCloseable {
         if (probe == null || probe.result().isDone() && now - probe.started() >= REUSE.toNanos()) {
             Probe next = new Probe(now, new CompletableFuture<>());
             if (last.compareAndSet(probe, next)) {
-                probes.execute(() -> next.result().complete(probe()));
+                try {
+                    probes.execute(() -> {
+                        try {
+                            next.result().complete(probe());
+                        } catch (Throwable e) {
+                            next.result().completeExceptionally(e);
+                        }
+                    });
+                } catch (Throwable e) {
+                    next.result().completeExceptionally(e);
+                }
                 probe = next;
             } else {
                 probe = last.get();
@@ -91,7 +101,7 @@ final class StoreHealthIndicator implements HealthIndicator, AutoCloseable {
         try {
             store.ranges().reserve(KEY, 1, 0);
             return Health.up().build();
-        } catch (RuntimeException e) {
+        } catch (Throwable e) {
             // The type only: the message may hold an address, and health is public.
             return Health.down().withDetail("error", e.getClass().getSimpleName()).build();
         }

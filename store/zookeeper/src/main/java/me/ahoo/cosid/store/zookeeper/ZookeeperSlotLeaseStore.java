@@ -20,6 +20,7 @@ import me.ahoo.cosid.lease.AcquireResult;
 import me.ahoo.cosid.lease.Owner;
 import me.ahoo.cosid.lease.SlotLease;
 import me.ahoo.cosid.lease.SlotLeaseStore;
+import me.ahoo.cosid.store.StoreTimeoutException;
 
 import org.apache.curator.framework.api.CuratorEvent;
 import org.apache.curator.framework.api.transaction.CuratorOp;
@@ -477,6 +478,13 @@ final class ZookeeperSlotLeaseStore implements SlotLeaseStore {
             ZooKeeper zooKeeper;
             try {
                 zooKeeper = zk.client().getZookeeperClient().getZooKeeper();
+            } catch (KeeperException.ConnectionLossException | KeeperException.SessionExpiredException e) {
+                return false;
+            } catch (KeeperException.OperationTimeoutException e) {
+                throw new StoreTimeoutException("ZooKeeper " + what + ": no connection", e);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new CosIdException("ZooKeeper " + what + " interrupted", e);
             } catch (Exception e) {
                 throw new CosIdException("ZooKeeper " + what + ": no connection", e);
             }
@@ -504,10 +512,10 @@ final class ZookeeperSlotLeaseStore implements SlotLeaseStore {
                 try {
                     results = zk.await(what, deadline, read);
                 } catch (CosIdException e) {
-                    if (e.getCause() instanceof KeeperException.ConnectionLossException) {
+                    if (isRetryableReadFailure(e)) {
                         return false;
                     }
-                    throw e;
+                    throw rethrowReadFailure(e);
                 }
                 for (OpResult result : results) {
                     int slot = missing[index++];
@@ -517,7 +525,11 @@ final class ZookeeperSlotLeaseStore implements SlotLeaseStore {
                     } else if (result instanceof OpResult.ErrorResult error && error.getErr() == KeeperException.Code.NONODE.intValue()) {
                         nodes[slot] = new Node(path, SlotState.NEW, null, 0);
                     } else if (result instanceof OpResult.ErrorResult error) {
-                        throw new CosIdException("ZooKeeper " + what + " failed reading " + path + ": " + KeeperException.Code.get(error.getErr()));
+                        KeeperException.Code code = KeeperException.Code.get(error.getErr());
+                        if (code == KeeperException.Code.OPERATIONTIMEOUT) {
+                            throw new StoreTimeoutException("ZooKeeper " + what + " failed reading " + path + ": " + code, KeeperException.create(code, path));
+                        }
+                        throw new CosIdException("ZooKeeper " + what + " failed reading " + path + ": " + code);
                     } else {
                         throw new CosIdException("ZooKeeper " + what + " returned " + result + " for " + path);
                     }
@@ -525,6 +537,18 @@ final class ZookeeperSlotLeaseStore implements SlotLeaseStore {
             }
             return true;
         }
+    }
+
+    static boolean isRetryableReadFailure(CosIdException e) {
+        return e.getCause() instanceof KeeperException.ConnectionLossException
+            || e.getCause() instanceof KeeperException.SessionExpiredException;
+    }
+
+    static CosIdException rethrowReadFailure(CosIdException e) {
+        if (e.getCause() instanceof KeeperException.OperationTimeoutException) {
+            return new StoreTimeoutException(e.getMessage(), e.getCause());
+        }
+        return e;
     }
 
     /** The arguments of one acquire. */

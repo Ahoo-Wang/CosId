@@ -93,7 +93,7 @@ public final class StoreKeys {
      * @return the problem; empty when it is portable
      */
     public static Optional<String> keyProblem(String what, String key) {
-        if (key.isEmpty()) {
+        if (key == null || key.isEmpty()) {
             return Optional.of("the " + what + " must not be empty");
         }
         if (key.length() > MAX_KEY_LENGTH) {

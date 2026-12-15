@@ -30,8 +30,7 @@
 | `cosid.server.docs.public` | `false` | OpenAPI 文档与 Swagger UI 无需 token（追加到 `auth.public-paths`）；"Try it out" 发出的调用仍然需要 |
 
 client token 只能访问存储原语与 `/ids/**`（位于 `spring.mvc.servlet.path` 之下）；其他路径，包括 Actuator 与 springdoc，都需要
-`tokens` 中的 token。`management.server.port` 不同于 `server.port` 时服务端拒绝启动，匿名模式除外。5.0.0-alpha.1 的
-`auth.admin-paths` 已删除：不再需要列出管理路径。
+`tokens` 中的 token。`management.server.port` 不同于 `server.port` 时服务端拒绝启动，匿名模式除外。
 
 镜像自身的默认值（`application.yaml`）：`server.port: 8688`，请求运行在虚拟线程上（`spring.threads.virtual.enabled: true`；
 设置 `SPRING_THREADS_VIRTUAL_ENABLED=false` 即可关闭），开启健康探针且 readiness 组包含后备存储（健康贡献者 `cosidServerStore`），Actuator 暴露

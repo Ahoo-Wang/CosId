@@ -172,8 +172,7 @@ final class Jdbc {
         String schema = qualifier == null ? connection.getSchema() : null;
         String name = table.substring(dot + 1);
         DatabaseMetaData metaData = connection.getMetaData();
-        String pattern = metaData.storesUpperCaseIdentifiers() ? name.toUpperCase(Locale.ROOT)
-            : metaData.storesLowerCaseIdentifiers() ? name.toLowerCase(Locale.ROOT) : name;
+        String pattern = foldIdentifier(metaData, name);
         Set<String> inSchema = new HashSet<>();
         Set<String> elsewhere = new HashSet<>();
         try (ResultSet rs = metaData.getColumns(qualifier == null ? connection.getCatalog() : null, null, pattern, null)) {
@@ -208,11 +207,10 @@ final class Jdbc {
         String schema = qualifier == null ? connection.getSchema() : null;
         String name = table.substring(dot + 1);
         DatabaseMetaData metaData = connection.getMetaData();
-        String stored = metaData.storesUpperCaseIdentifiers() ? name.toUpperCase(Locale.ROOT)
-            : metaData.storesLowerCaseIdentifiers() ? name.toLowerCase(Locale.ROOT) : name;
+        String stored = foldIdentifier(metaData, name);
         Map<String, Map<Integer, String>> inSchema = new HashMap<>();
         Map<String, Map<Integer, String>> elsewhere = new HashMap<>();
-        try (ResultSet rs = metaData.getIndexInfo(qualifier == null ? connection.getCatalog() : null, null, stored, false, true)) {
+        try (ResultSet rs = indexInfo(connection, metaData, qualifier, stored)) {
             while (rs.next()) {
                 String column = rs.getString("COLUMN_NAME");
                 if (column == null || !name.equalsIgnoreCase(rs.getString("TABLE_NAME"))) {
@@ -239,6 +237,25 @@ final class Jdbc {
             }
         }
         return false;
+    }
+
+    private static ResultSet indexInfo(Connection connection, DatabaseMetaData metaData, String qualifier, String stored) throws SQLException {
+        if (qualifier == null) {
+            return metaData.getIndexInfo(connection.getCatalog(), null, stored, false, true);
+        }
+        String storedQualifier = foldIdentifier(metaData, qualifier);
+        String catalog = metaData.supportsSchemasInTableDefinitions() ? connection.getCatalog() : storedQualifier;
+        return metaData.getIndexInfo(catalog, storedQualifier, stored, false, true);
+    }
+
+    private static String foldIdentifier(DatabaseMetaData metaData, String identifier) throws SQLException {
+        if (metaData.storesUpperCaseIdentifiers()) {
+            return identifier.toUpperCase(Locale.ROOT);
+        }
+        if (metaData.storesLowerCaseIdentifiers()) {
+            return identifier.toLowerCase(Locale.ROOT);
+        }
+        return identifier;
     }
 
     @FunctionalInterface

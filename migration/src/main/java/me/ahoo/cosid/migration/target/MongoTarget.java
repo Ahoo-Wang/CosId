@@ -19,6 +19,7 @@ import me.ahoo.cosid.migration.source.MongoSource;
 import com.mongodb.ErrorCategory;
 import com.mongodb.MongoWriteException;
 import com.mongodb.ReadConcern;
+import com.mongodb.ReadPreference;
 import com.mongodb.WriteConcern;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
@@ -53,7 +54,10 @@ public final class MongoTarget implements TargetAdmin {
 
     public MongoTarget(StoreLocation location) {
         this.client = MongoSource.client(location);
-        this.database = client.getDatabase(MongoSource.database(location)).withWriteConcern(WriteConcern.MAJORITY).withReadConcern(ReadConcern.MAJORITY);
+        this.database = client.getDatabase(MongoSource.database(location))
+            .withWriteConcern(WriteConcern.MAJORITY)
+            .withReadConcern(ReadConcern.MAJORITY)
+            .withReadPreference(ReadPreference.primary());
         this.ranges = database.getCollection("cosid_range");
         this.namespaces = database.getCollection("cosid_namespace");
         this.slots = database.getCollection("cosid_slot");

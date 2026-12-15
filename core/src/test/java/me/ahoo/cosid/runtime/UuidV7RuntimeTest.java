@@ -42,6 +42,11 @@ class UuidV7RuntimeTest {
         String id;
     }
 
+    static final class UuidOrder {
+        @CosId("order")
+        UUID id;
+    }
+
     @Test
     void aRuntimeOfUuidV7GeneratorsAloneStartsWithoutAMachineOrStore() {
         RuntimeSpec spec = RuntimeSpec.builder("app").generator("order", GeneratorSpec.UuidV7.builder().build()).build();
@@ -69,6 +74,11 @@ class UuidV7RuntimeTest {
             generator.generate();
             assertEquals(OptionalLong.of(4), runtime.generated("order"));
             assertEquals(4L, runtime.describe().get("order").details().get("generated"));
+
+            UuidOrder uuidOrder = new UuidOrder();
+            runtime.filler().fill(uuidOrder);
+            assertEquals(7, uuidOrder.id.version());
+            assertEquals(OptionalLong.of(5), runtime.generated("order"));
         }
     }
 

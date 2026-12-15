@@ -4,7 +4,7 @@ Workspace instructions for agents working in **CosId** — a universal, flexible
 generator for the JVM. Group `me.ahoo.cosid`, current version in `gradle.properties`.
 
 **This is the `main` branch: the clean-room 5.0 rewrite** (the former `5.x`; 4.x maintenance lives on `4.x`). The design lives in [`docs/architecture/`](docs/architecture/README.md)
-(decisions D1–D49, one document per area) and the phases in [`docs/architecture/roadmap.md`](docs/architecture/roadmap.md).
+(decisions D1–D51, one document per area) and the phases in [`docs/architecture/roadmap.md`](docs/architecture/roadmap.md).
 Read the documents of the area you touch before changing it; public API changes go to the design documents first.
 The 4.x code stays on branch `4.x` as reference: read it with `git show origin/4.x:<path>` (e.g.
 `git show origin/4.x:cosid-core/src/main/java/me/ahoo/cosid/snowflake/MillisecondSnowflakeId.java`). Nothing here is
@@ -77,6 +77,7 @@ Directories carry no `cosid-` prefix (D2). The published artifactId is derived f
 | `migration/` | not published | R4-C: the offline 4.x → 5.0 migration fat jar (`:migration:shadowJar` → `build/libs/cosid-migration.jar`): 4.x readers, a narrow 5.0 admin path per store, `plan` / `apply` / `verify` / `config` / `purge`; see its README |
 | `extras/sharding/` | `cosid-sharding` | R5-B: the 4.x sharding algorithms (`ModCycle`, `IntervalTimeline`, `CachedSharding`, the convertors) on `core` alone: `ShardingRange` replaces Guava's `Range`, the Snowflake convertor reads `Layout` |
 | `examples/` | not published | R5-B: `segment-jdbc` (H2), `snowflake-redis` (Testcontainers or `COSID_TEST_REDIS_URI`), `server` (a `remote` client; its smoke test runs the built `cosid-server.jar` as a process on curator-test ZooKeeper); each smoke test is in `check` |
+| `smoke/plain-stores/` | not published | Standalone Gradle build testing `cosid-store-redis` + `cosid-store-zookeeper` together on published metadata without Spring Boot BOM (L14, #1488); run by CI's `published-jars` job |
 | `build-logic/` | — | included build: convention plugins and build rules (see below) |
 | `docs/architecture/` | — | the design; `docs/jmh/<version>/` benchmark results |
 | `documentation/` | — | the VitePress site of 5.0 (R5-B); see "Site layout" below |

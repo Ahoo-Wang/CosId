@@ -1,3 +1,16 @@
+#
+# Copyright [2021-present] [ahoo wang <ahoowang@qq.com> (https://github.com/Ahoo-Wang)].
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#      http://www.apache.org/licenses/LICENSE-2.0
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+
 name: Sync to Gitee
 on:
   schedule:
@@ -17,9 +30,23 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Sync to Gitee
-        uses: wearerequired/git-mirror-action@master
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-        with:
-          source-repo: "git@github.com:Ahoo-Wang/CosId.git"
-          destination-repo: "git@gitee.com:AhooWang/CosId.git"
+          SOURCE_REPO: "git@github.com:Ahoo-Wang/CosId.git"
+          DESTINATION_REPO: "git@gitee.com:AhooWang/CosId.git"
+        run: |
+          set -euo pipefail
+          eval "$(ssh-agent -s)"
+          workdir="$(mktemp -d)"
+          trap 'ssh-agent -k >/dev/null 2>&1 || true; rm -rf "$workdir"' EXIT
+
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          ssh-keyscan -t ed25519,rsa -H github.com gitee.com >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add -
+
+          git clone --bare "$SOURCE_REPO" "$workdir/repo.git"
+          cd "$workdir/repo.git"
+          git push --prune "$DESTINATION_REPO" '+refs/heads/*:refs/heads/*' '+refs/tags/*:refs/tags/*'

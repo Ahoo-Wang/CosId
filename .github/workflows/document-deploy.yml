@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: 'Release tag to build the site from, such as v4.0.1'
+        description: 'Release tag to build the site from, such as v5.0.0'
         required: true
 
 permissions:
@@ -54,9 +54,7 @@ jobs:
         with:
           java-version: '21'
           distribution: 'temurin'
-          server-id: github
           cache: gradle
-          settings-path: ${{ github.workspace }}
 
       - name: Setup Pages
         uses: actions/configure-pages@v6
@@ -77,7 +75,7 @@ jobs:
 
       - name: Build VitePress site
         working-directory: documentation
-        run: pnpm install && pnpm run docs:build
+        run: pnpm install --frozen-lockfile && pnpm run docs:build
 
       - name: Upload artifact
         uses: actions/upload-pages-artifact@v5

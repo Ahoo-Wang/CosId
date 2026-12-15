@@ -18,6 +18,7 @@ import me.ahoo.cosid.migration.StoreLocation;
 import com.mongodb.ConnectionString;
 import com.mongodb.MongoClientSettings;
 import com.mongodb.MongoCredential;
+import com.mongodb.ReadPreference;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoClients;
 import com.mongodb.client.MongoDatabase;
@@ -53,7 +54,7 @@ public final class MongoSource implements SourceReader {
 
     public MongoSource(StoreLocation location) {
         this.client = client(location);
-        this.database = client.getDatabase(database(location));
+        this.database = client.getDatabase(database(location)).withReadPreference(ReadPreference.primary());
     }
 
     /**

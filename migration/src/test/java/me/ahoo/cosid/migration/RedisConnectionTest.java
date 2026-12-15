@@ -22,12 +22,15 @@ import me.ahoo.cosid.migration.source.RedisSource;
 import me.ahoo.cosid.migration.target.RedisTarget;
 
 import io.lettuce.core.api.sync.RedisCommands;
+import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.cluster.api.sync.RedisClusterCommands;
+import io.lettuce.core.cluster.models.partitions.Partitions;
 import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 
 class RedisConnectionTest {
     @Test
@@ -82,6 +85,49 @@ class RedisConnectionTest {
             assertThat(source.seal("app", "order", 1000), is(1100L));
         }
         assertThat(calls, is(List.of("get", "incrby", "info", "waitForReplication")));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aClusterWriteResolvesItsNodeOnceAndRejectsMissingPartition() {
+        // MIG-02: write and WAIT use the exact same resolved node connection, and an unmapped slot fails clearly.
+        List<String> calls = new ArrayList<>();
+        RedisCommands<String, String> node = (RedisCommands<String, String>) Proxy.newProxyInstance(RedisCommands.class.getClassLoader(),
+            new Class<?>[]{RedisCommands.class}, (proxy, method, args) -> {
+                calls.add(method.getName());
+                return switch (method.getName()) {
+                    case "info" -> "connected_slaves:1";
+                    case "waitForReplication" -> 1L;
+                    case "get" -> "100";
+                    case "incrby" -> 100L + (Long) args[1];
+                    case "eval" -> List.of(42L, 0L);
+                    default -> throw new UnsupportedOperationException(method.getName());
+                };
+            });
+        RedisClusterCommands<String, String> routing = (RedisClusterCommands<String, String>) Proxy.newProxyInstance(
+            RedisClusterCommands.class.getClassLoader(), new Class<?>[]{RedisClusterCommands.class}, (proxy, method, args) -> {
+                throw new AssertionError("the routing connection was used for " + method.getName());
+            });
+        AtomicInteger lookups = new AtomicInteger();
+        try (RedisTarget target = new RedisTarget(new RedisConnection(() -> { }, () -> { }, routing, true, key -> {
+            lookups.incrementAndGet();
+            return node;
+        }))) {
+            assertThat(target.raise("app/order", 42).next(), is(42L));
+        }
+        assertThat("write and WAIT share one lookup", lookups.get(), is(1));
+        assertThat(calls, is(List.of("eval", "info", "waitForReplication")));
+
+        StatefulRedisClusterConnection<String, String> emptyCluster = (StatefulRedisClusterConnection<String, String>) Proxy.newProxyInstance(
+            StatefulRedisClusterConnection.class.getClassLoader(), new Class<?>[]{StatefulRedisClusterConnection.class}, (proxy, method, args) -> {
+                if ("getPartitions".equals(method.getName())) {
+                    return new Partitions();
+                }
+                throw new UnsupportedOperationException(method.getName());
+            });
+        IllegalStateException unmapped = assertThrows(IllegalStateException.class,
+            () -> RedisConnection.clusterNode(emptyCluster, "cosid:{app}:slot"));
+        assertThat(unmapped.getMessage(), containsString("No Redis Cluster node serves the key"));
     }
 
     @SuppressWarnings("unchecked")

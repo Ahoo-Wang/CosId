@@ -45,8 +45,8 @@ import java.util.concurrent.locks.LockSupport;
  *     <li>The first {@code acquire} of a namespace records {@code {limit, tolerance, slotOffset}} in
  *     {@code cosid_namespace} and creates its {@code limit} slot rows, idempotently; a store instance remembers the
  *     namespaces it checked. The slot offset does not change the slot choice.</li>
- *     <li>A {@code cosid_namespace} of 5.0.0-alpha.1 has no {@code slot_offset}: whether it has is detected once per
- *     store ({@link Jdbc#columns}). Without the column the stored offset reads as 0 and new namespaces are recorded
+ *     <li>A {@code cosid_namespace} of 5.0.0-alpha.1 has no {@code slot_offset}: whether it has is detected
+ *     ({@link Jdbc#columns}) and remembered once present. Without the column the stored offset reads as 0 and new namespaces are recorded
  *     without it, so offset 0 works as before; any other offset fails with an {@link IllegalStateException} naming the
  *     {@code alter table} that adds it, which {@code options.initSchema} runs ({@link #addMissingColumns}).</li>
  *     <li>{@code acquire} reads its candidates once without locking (the rows of the owner key, the preferred slot
@@ -308,8 +308,10 @@ final class JdbcSlotLeaseStore implements SlotLeaseStore {
         return jdbc.run("renew", lease.namespace(), lease.slot(), session -> {
             // The row as the lease saw it last, with only the store clock read (as 4.x reads its server time): the
             // compare-and-set below matches only if the row still holds exactly these values. When it does not (a
-            // renewal whose response was lost moved it), the row is read in full and the compare-and-set retried.
+            // renewal whose response was lost moved it, or MySQL/MariaDB useAffectedRows=true returned 0 for a no-op
+            // update), the row is read in full and verified before retrying.
             Current current = asLeased(session, lease);
+            boolean verified = false;
             while (true) {
                 jdbc.checkDeadline(deadline, "renew", lease.namespace(), lease.slot());
                 if (current == null) {
@@ -317,27 +319,35 @@ final class JdbcSlotLeaseStore implements SlotLeaseStore {
                 }
                 long expiresAt = Math.max(current.expiresAt, current.storeNow + ttlMillis);
                 long ceiling = Math.max(current.ceiling, expiresAt + toleranceMillis);
+                if (verified && expiresAt == current.expiresAt && ceiling == current.ceiling) {
+                    return Optional.of(renewed(lease, current, expiresAt, ceiling));
+                }
                 try (PreparedStatement update = session.prepare(renewSql)) {
                     update.setLong(1, expiresAt);
                     update.setLong(2, ceiling);
                     update.setLong(3, ceiling);
                     bindCurrent(update, 4, lease, current);
                     if (update.executeUpdate() == 1) {
-                        return Optional.of(SlotLease.builder()
-                            .namespace(lease.namespace())
-                            .slot(lease.slot())
-                            .owner(lease.owner())
-                            .fence(lease.fence())
-                            .expiresAt(expiresAt)
-                            .floor(current.floor)
-                            .ceiling(ceiling)
-                            .storeNow(current.storeNow)
-                            .build());
+                        return Optional.of(renewed(lease, current, expiresAt, ceiling));
                     }
                 }
                 current = current(session, lease);
+                verified = true;
             }
         });
+    }
+
+    private static SlotLease renewed(SlotLease lease, Current current, long expiresAt, long ceiling) {
+        return SlotLease.builder()
+            .namespace(lease.namespace())
+            .slot(lease.slot())
+            .owner(lease.owner())
+            .fence(lease.fence())
+            .expiresAt(expiresAt)
+            .floor(current.floor)
+            .ceiling(ceiling)
+            .storeNow(current.storeNow)
+            .build();
     }
 
     /**
@@ -447,11 +457,11 @@ final class JdbcSlotLeaseStore implements SlotLeaseStore {
     }
 
     /**
-     * Whether {@code cosid_namespace} has {@link #SLOT_OFFSET}, detected on first use and then remembered.
+     * Whether {@code cosid_namespace} has {@link #SLOT_OFFSET}: remembered once present, and re-detected while absent
+     * because another instance's {@code initSchema} may add the column later.
      */
     private boolean hasSlotOffsetColumn(JdbcSession session) throws SQLException {
-        Boolean known = slotOffsetColumn;
-        return known != null ? known : detectSlotOffsetColumn(session);
+        return Boolean.TRUE.equals(slotOffsetColumn) || detectSlotOffsetColumn(session);
     }
 
     /**

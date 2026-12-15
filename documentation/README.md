@@ -21,29 +21,29 @@ pnpm run docs:preview # Preview production build locally
 
 ```
 docs/
-├── en/                      # English documentation
-│   ├── guide/               # Getting started, guides, tutorials
-│   │   ├── getting-started.md
+├── .vitepress/              # VitePress configuration, sidebars, redirects
+├── public/                  # Static assets (images, logos)
+├── en/                      # English documentation (CosId 5.x)
+│   ├── index.md             # Home page
+│   ├── guide/
 │   │   ├── introduction.md
-│   │   ├── cosid-generator.md
-│   │   ├── segment.md
-│   │   ├── segment-chain.md
-│   │   ├── snowflake.md
-│   │   ├── id-converter.md
-│   │   ├── provider.md
-│   │   ├── advanced/
-│   │   ├── extensions/
-│   │   ├── faq/
-│   │   └── sharding/
-│   ├── reference/           # Configuration reference
-│   │   └── config/
-│   ├── public/             # Static assets (images, logos)
-│   └── index.md            # Home page
-└── zh/                     # Chinese documentation
+│   │   ├── getting-started.md
+│   │   ├── recipes.md
+│   │   ├── server.md
+│   │   ├── concepts/        # layout-and-codecs, slot-lease, segment, runtime
+│   │   ├── backends/        # index, jdbc, redis, mongo, zookeeper, test-suite
+│   │   ├── integrations/    # spring-boot-starter, annotation, jackson, mybatis, spring-data-jdbc, activiti, flowable, axon, sharding
+│   │   ├── operations/      # production, kubernetes, monitoring, troubleshooting, faq
+│   │   └── migration/       # from-4x
+│   └── reference/
+│       ├── config/          # basic, generators, server
+│       ├── performance/     # benchmark
+│       ├── showcase/        # who-is-using
+│       └── blog/
+└── zh/                      # Chinese documentation (page-for-page parity with en/)
+    ├── index.md
     ├── guide/
-    ├── reference/
-    ├── public/
-    └── index.md
+    └── reference/
 ```
 
 ## How to Contribute

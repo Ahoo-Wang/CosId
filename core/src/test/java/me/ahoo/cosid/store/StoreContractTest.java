@@ -66,6 +66,7 @@ class StoreContractTest {
         assertThat(StoreKeys.nameProblem("a￵").orElseThrow(), containsString("U+FFF5"));
         assertThat(StoreKeys.nameProblem("a😀").orElseThrow(), containsString("U+D83D"));
         assertThat(StoreKeys.keyProblem("owner key", "host:8080 a"), is(Optional.empty()));
+        assertThat(StoreKeys.keyProblem("owner key", null).orElseThrow(), is("the owner key must not be empty"));
         assertThat(StoreKeys.keyProblem("owner key", "").orElseThrow(), is("the owner key must not be empty"));
         assertThat(StoreKeys.keyProblem("owner key", " host").orElseThrow(), containsString("must not start or end with whitespace"));
         assertThat(StoreKeys.keyProblem("owner key", "host ").orElseThrow(), containsString("must not start or end with whitespace"));

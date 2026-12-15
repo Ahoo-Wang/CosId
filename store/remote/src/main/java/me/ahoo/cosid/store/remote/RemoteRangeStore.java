@@ -20,6 +20,7 @@ import me.ahoo.cosid.segment.RangeStore;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * {@link RangeStore} over {@code POST /ranges:reserve} and {@code /ranges:seal}: the backing store of the
@@ -34,6 +35,13 @@ final class RemoteRangeStore implements RangeStore {
 
     @Override
     public Range reserve(String key, long size, long initialOffset) {
+        Objects.requireNonNull(key, "key");
+        if (size <= 0) {
+            throw new IllegalArgumentException("size must be positive: " + size);
+        }
+        if (initialOffset < 0) {
+            throw new IllegalArgumentException("initialOffset must not be negative: " + initialOffset);
+        }
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("key", key);
         body.put("size", size);
@@ -53,6 +61,7 @@ final class RemoteRangeStore implements RangeStore {
 
     @Override
     public boolean seal(String key) {
+        Objects.requireNonNull(key, "key");
         RemoteClient.Response response = client.post(RemoteApi.SEAL, Map.of("key", key));
         if (response.status() == 204 || response.status() == 200) {
             return true;

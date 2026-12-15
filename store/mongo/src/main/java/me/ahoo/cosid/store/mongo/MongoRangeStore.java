@@ -68,7 +68,7 @@ public final class MongoRangeStore implements RangeStore {
      * A range store on a database whose client the caller owns.
      *
      * @param database the database
-     * @param timeout  the operation timeout ({@code timeoutMS}); zero means none
+     * @param timeout  the operation timeout ({@code timeoutMS}); positive
      */
     public MongoRangeStore(MongoDatabase database, Duration timeout) {
         this(database, timeout, WriteConcern.MAJORITY);
@@ -78,7 +78,7 @@ public final class MongoRangeStore implements RangeStore {
      * A range store on a database whose client the caller owns, writing with the given concern.
      *
      * @param database     the database
-     * @param timeout      the operation timeout ({@code timeoutMS}); zero means none
+     * @param timeout      the operation timeout ({@code timeoutMS}); positive
      * @param writeConcern the write concern, acknowledged ({@code majority} keeps ranges across a failover)
      */
     public MongoRangeStore(MongoDatabase database, Duration timeout, WriteConcern writeConcern) {

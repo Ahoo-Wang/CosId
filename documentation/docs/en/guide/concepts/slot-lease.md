@@ -40,12 +40,18 @@ gantt
 ## The lease
 
 ```java
-public record SlotLease(String namespace, int slot, Owner owner,
-                        long fence,      // +1 on every change of ownership; renewals keep it
-                        long expiresAt,  // store clock, ms: when someone else may take the slot
-                        long floor,      // ms, excluded: this holder's timestamps are > floor
-                        long ceiling,    // ms, included: this holder's timestamps are ≤ ceiling
-                        long storeNow) {}
+public final class SlotLease {       // built with SlotLease.builder(); toBuilder() derives another
+    String namespace();
+    int slot();
+    Owner owner();
+    long fence();                    // +1 on every change of ownership; renewals keep it
+    long expiresAt();                // store clock, ms: when someone else may take the slot
+    long floor();                    // ms, excluded: this holder's timestamps are > floor
+    long ceiling();                  // ms, included: this holder's timestamps are ≤ ceiling
+    long storeNow();
+    public static Builder builder();
+    public Builder toBuilder();
+}
 
 public record Owner(String key, UUID incarnation) {}
 ```

@@ -385,6 +385,22 @@ class SegmentGeneratorTest {
     }
 
     @Test
+    void rangeInsideHeadroomFailsAsExhaustedWithoutSpinning() {
+        BatchPolicy inHeadroom = BatchPolicy.builder()
+            .step(10)
+            .initialOffset(Long.MAX_VALUE - RangeCursor.HEADROOM)
+            .lookahead(Duration.ZERO)
+            .maxBatch(10)
+            .reserveTimeout(Duration.ofSeconds(3))
+            .build();
+        try (SegmentGenerator generator = generator(inHeadroom, Runnable::run, new ManualTime(0))) {
+            RangeExhaustedException error = assertThrows(RangeExhaustedException.class, generator::generate);
+            assertThat(error.key(), is(KEY));
+            assertThat(store.reserves.get(), is(1));
+        }
+    }
+
+    @Test
     void overlappingRangeFromStoreIsRefused() {
         ManualTime time = new ManualTime(0);
         try (SegmentGenerator generator = generator(noPrefetch(10), Runnable::run, time)) {

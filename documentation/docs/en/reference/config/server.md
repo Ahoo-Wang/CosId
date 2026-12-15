@@ -31,7 +31,7 @@ properties ([runtime, stores, machine](basic.md), [generators](generators.md)): 
 
 A client token may use only the store primitives and `/ids/**` (under `spring.mvc.servlet.path`); every other path,
 Actuator and springdoc included, needs a token of `tokens`. The server refuses a `management.server.port` other than
-`server.port` unless it is anonymous. `auth.admin-paths` of 5.0.0-alpha.1 is gone: there is nothing to list any more.
+`server.port` unless it is anonymous.
 
 The image's own defaults (`application.yaml`): `server.port: 8688`, requests on virtual threads
 (`spring.threads.virtual.enabled: true`; `SPRING_THREADS_VIRTUAL_ENABLED=false` turns it off), the health probes on with

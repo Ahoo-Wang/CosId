@@ -37,16 +37,29 @@ public class CosIdRuntimeHints implements RuntimeHintsRegistrar {
         "me.ahoo.cosid.store.zookeeper.ZookeeperStoreProvider",
         "me.ahoo.cosid.store.remote.RemoteStoreProvider");
 
+    static final List<String> JDBC_DIALECTS = List.of(
+        "me.ahoo.cosid.store.jdbc.MySqlDialect",
+        "me.ahoo.cosid.store.jdbc.PostgreSqlDialect",
+        "me.ahoo.cosid.store.jdbc.SqlServerDialect",
+        "me.ahoo.cosid.store.jdbc.H2Dialect");
+
+    static final String AXON_IDENTIFIER_FACTORY = "me.ahoo.cosid.axon.CosIdIdentifierFactory";
+
     @Override
     public void registerHints(RuntimeHints hints, ClassLoader classLoader) {
         hints.resources()
             .registerPattern("META-INF/services/" + StoreProvider.class.getName())
             .registerPattern("META-INF/services/me.ahoo.cosid.store.jdbc.JdbcDialect")
+            .registerPattern("META-INF/services/org.axonframework.common.IdentifierFactory")
             .registerPattern("me/ahoo/cosid/store/jdbc/schema-*.sql")
             .registerPattern("me/ahoo/cosid/store/redis/*.lua");
         for (String provider : STORE_PROVIDERS) {
             hints.reflection().registerTypeIfPresent(classLoader, provider, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
         }
+        for (String dialect : JDBC_DIALECTS) {
+            hints.reflection().registerTypeIfPresent(classLoader, dialect, MemberCategory.INVOKE_DECLARED_CONSTRUCTORS);
+        }
+        hints.reflection().registerTypeIfPresent(classLoader, AXON_IDENTIFIER_FACTORY, MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
         hints.reflection().registerType(TypeReference.of(CosIdGeneratorRegistrar.GeneratorBean.class), MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS);
         // SpringDataRedisScripts reads the configuration of a Lettuce factory to tell a static master/replica one (#1445).
         hints.reflection().registerTypeIfPresent(classLoader, "org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory",
@@ -54,5 +67,9 @@ public class CosIdRuntimeHints implements RuntimeHintsRegistrar {
         new BindingReflectionHintsRegistrar().registerReflectionHints(hints.reflection(), CosIdEndpoint.Generator.class);
         // The registrar binds cosid.* through the Binder itself, while the bean definitions are processed: every record of it.
         BindableRuntimeHintsRegistrar.forTypes(CosIdProperties.class).registerHints(hints, classLoader);
+        // CosIdSpecs.bracketed inspects the record components and canonical constructors of the named map entry records.
+        for (Class<?> recordType : List.of(CosIdProperties.Generator.class, CosIdProperties.NamedMachine.class, CosIdProperties.Store.class)) {
+            hints.reflection().registerType(TypeReference.of(recordType), MemberCategory.INVOKE_DECLARED_CONSTRUCTORS, MemberCategory.ACCESS_DECLARED_FIELDS);
+        }
     }
 }

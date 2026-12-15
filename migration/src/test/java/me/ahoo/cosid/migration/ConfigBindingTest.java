@@ -462,4 +462,16 @@ class ConfigBindingTest {
         assertThat(spec.generators().keySet(), is(Set.of("orders.Order")));
         assertThat(((GeneratorSpec.Segment) spec.generators().get("orders.Order")).batch().step(), is(50L));
     }
+
+    @Test
+    void edgeCosIdGeneratorAndCosIdProviderPassM3() {
+        // MIG-06: when a provider named "cosid" exists alongside CosIdGenerator, the CosIdGenerator resolves to
+        // "cosid80" consistently across Legacy4x.layouts(), ConfigConverter.targetLayouts(), and convert() so M3 passes.
+        Legacy4x legacy = new Legacy4x(FlatConfig.load(MigrationScenarioTest.resource("config/edge/input.yaml")));
+        assertThat(legacy.cosidGeneratorName(), is("cosid80"));
+        Path expected = MigrationScenarioTest.resource("config/edge/expected.yaml");
+        List<LayoutCheck> checks = Migration.layouts(legacy, expected, System.currentTimeMillis());
+        assertThat(checks.stream().map(LayoutCheck::generator).toList(), is(List.of(Legacy4x.DEFAULT, "cosid", "odd", "cosid80")));
+        assertThat(checks.stream().allMatch(LayoutCheck::ok), is(true));
+    }
 }

@@ -24,6 +24,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.LongSupplier;
 
 /**
@@ -35,14 +36,32 @@ import java.util.function.LongSupplier;
  *     {@code max-namespaces-per-client} namespaces (a key without {@code /} is a namespace of its own, so this bounds
  *     those too); a new key past either cap is a {@code 429}. Each client counts on its own: one cannot use up a shared
  *     namespace for the others.</li>
- *     <li>A key counts from its admission; when the reserve fails (store error, 503, ...) it is forgotten again, so
- *     only keys that the store reserved stay counted.</li>
+ *     <li>A key counts from its admission; when the reserve fails (store error, 503, ...) it is forgotten again unless
+ *     another concurrent reserve confirmed or is still using the key, so only keys that the store reserved stay
+ *     counted.</li>
  *     <li>A key unused for {@code key-idle-timeout} no longer counts (least recently used first).</li>
  * </ul>
  */
 final class KeyCap {
-    private static final Runnable NOTHING = () -> {
-    };
+    /**
+     * An admitted reserve of one key: call {@link #confirm()} when the store reserved the key, or {@link #forget()}
+     * when the reserve failed. Only the first outcome takes effect.
+     */
+    interface Admission {
+        Admission NONE = new Admission() {
+            @Override
+            public void confirm() {
+            }
+
+            @Override
+            public void forget() {
+            }
+        };
+
+        void confirm();
+
+        void forget();
+    }
 
     private final int maxKeysPerNamespace;
     private final int maxNamespaces;
@@ -68,27 +87,43 @@ final class KeyCap {
      *
      * @param grant the client
      * @param key   the range key
-     * @return what forgets the key again when the reserve failed; it does nothing for a key that was already counted
+     * @return the admission to {@link Admission#confirm()} on success or {@link Admission#forget()} on failure
      * @throws ApiException {@code 429} when the key is new and past a cap
      */
-    Runnable admit(Grant grant, String key) {
+    Admission admit(Grant grant, String key) {
         if (maxKeysPerNamespace == 0 && maxNamespaces == 0) {
-            return NOTHING;
+            return Admission.NONE;
         }
         return clients.computeIfAbsent(grant, ignored -> new Client()).admit(key);
     }
 
+    /** State of one key: last access time, whether any reserve succeeded, and how many unconfirmed reserves are in flight. */
+    private static final class Entry {
+        long lastUsed;
+        boolean confirmed;
+        int inFlight;
+
+        Entry(long lastUsed) {
+            this.lastUsed = lastUsed;
+        }
+    }
+
     /** The keys of one client: least recently used first, and their count per namespace. */
     private final class Client {
-        private final LinkedHashMap<String, Long> lastUsed = new LinkedHashMap<>(16, 0.75f, true);
+        private final LinkedHashMap<String, Entry> entries = new LinkedHashMap<>(16, 0.75f, true);
         private final Map<String, Integer> perNamespace = new HashMap<>();
 
-        synchronized Runnable admit(String key) {
+        synchronized Admission admit(String key) {
             long now = nanoTime.getAsLong();
             evictIdle(now);
-            if (lastUsed.containsKey(key)) {
-                lastUsed.put(key, now);
-                return NOTHING;
+            Entry existing = entries.get(key);
+            if (existing != null) {
+                existing.lastUsed = now;
+                if (existing.confirmed) {
+                    return Admission.NONE;
+                }
+                existing.inFlight++;
+                return admission(key, existing);
             }
             String namespace = Requests.namespaceOf(key);
             Integer count = perNamespace.get(namespace);
@@ -103,13 +138,41 @@ final class KeyCap {
                     "This client already uses " + maxKeysPerNamespace + " range keys in [" + namespace + "] (" + ServerProperties.PREFIX
                         + ".limits.max-keys-per-namespace)");
             }
-            lastUsed.put(key, now);
+            Entry entry = new Entry(now);
+            entry.inFlight = 1;
+            entries.put(key, entry);
             perNamespace.merge(namespace, 1, Integer::sum);
-            return () -> forget(key);
+            return admission(key, entry);
         }
 
-        synchronized void forget(String key) {
-            if (lastUsed.remove(key) != null) {
+        private Admission admission(String key, Entry entry) {
+            AtomicBoolean settled = new AtomicBoolean();
+            return new Admission() {
+                @Override
+                public void confirm() {
+                    if (settled.compareAndSet(false, true)) {
+                        Client.this.confirm(entry);
+                    }
+                }
+
+                @Override
+                public void forget() {
+                    if (settled.compareAndSet(false, true)) {
+                        Client.this.forget(key, entry);
+                    }
+                }
+            };
+        }
+
+        synchronized void confirm(Entry entry) {
+            entry.confirmed = true;
+            entry.inFlight--;
+        }
+
+        synchronized void forget(String key, Entry entry) {
+            entry.inFlight--;
+            if (!entry.confirmed && entry.inFlight == 0 && entries.get(key) == entry) {
+                entries.remove(key);
                 uncount(key);
             }
         }
@@ -118,14 +181,17 @@ final class KeyCap {
             if (idleNanos == 0) {
                 return;
             }
-            Iterator<Map.Entry<String, Long>> oldest = lastUsed.entrySet().iterator();
+            Iterator<Map.Entry<String, Entry>> oldest = entries.entrySet().iterator();
             while (oldest.hasNext()) {
-                Map.Entry<String, Long> entry = oldest.next();
-                if (now - entry.getValue() < idleNanos) {
+                Map.Entry<String, Entry> item = oldest.next();
+                Entry entry = item.getValue();
+                if (now - entry.lastUsed < idleNanos) {
                     return;
                 }
-                oldest.remove();
-                uncount(entry.getKey());
+                if (entry.inFlight == 0) {
+                    oldest.remove();
+                    uncount(item.getKey());
+                }
             }
         }
 

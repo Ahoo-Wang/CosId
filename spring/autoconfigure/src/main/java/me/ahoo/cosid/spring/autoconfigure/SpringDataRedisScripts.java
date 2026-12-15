@@ -18,9 +18,6 @@ import me.ahoo.cosid.store.StoreOptions;
 import me.ahoo.cosid.store.redis.RedisScripts;
 import me.ahoo.cosid.store.redis.RedisStoreException;
 
-import io.lettuce.core.AbstractRedisClient;
-import io.lettuce.core.codec.ByteArrayCodec;
-import io.lettuce.core.output.IntegerOutput;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.data.redis.connection.RedisClusterConnection;
@@ -28,8 +25,7 @@ import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.connection.RedisStaticMasterReplicaConfiguration;
 import org.springframework.data.redis.connection.ReturnType;
-import org.springframework.data.redis.connection.lettuce.LettuceConnection;
-import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
+import org.springframework.util.ClassUtils;
 import org.springframework.util.ReflectionUtils;
 
 import java.lang.reflect.Field;
@@ -43,7 +39,7 @@ import java.util.Properties;
 
 /**
  * {@link RedisScripts} on a Spring Data {@link RedisConnectionFactory} (D6), for a factory without a native Lettuce
- * client, such as a Jedis one; a {@link LettuceConnectionFactory}'s own client is given to the store instead
+ * client, such as a Jedis one; a {@code LettuceConnectionFactory}'s own client is given to the store instead
  * ({@link #clientOf}), which opens a connection of its own on it.
  *
  * <p>Each call takes a connection from the factory, runs the script on it (by digest, by text on {@code NOSCRIPT}) and,
@@ -54,7 +50,8 @@ import java.util.Properties;
  * the store timeout bounds {@code WAIT}.
  */
 public final class SpringDataRedisScripts implements RedisScripts {
-    /** The field of {@link LettuceConnectionFactory} that holds its configuration (CosIdRuntimeHints registers it). */
+    private static final String LETTUCE_CLIENT = "io.lettuce.core.AbstractRedisClient";
+    /** The field of {@code LettuceConnectionFactory} that holds its configuration (CosIdRuntimeHints registers it). */
     static final String CONFIGURATION_FIELD = "configuration";
     private final RedisConnectionFactory factory;
     private final Duration timeout;
@@ -85,7 +82,7 @@ public final class SpringDataRedisScripts implements RedisScripts {
 
     /**
      * The client a {@code redis} store gets from a connection factory: the native Lettuce client of a started
-     * {@link LettuceConnectionFactory}, an adapter otherwise.
+     * {@code LettuceConnectionFactory}, an adapter otherwise.
      *
      * @param factory the factory
      * @param store   the store
@@ -94,8 +91,8 @@ public final class SpringDataRedisScripts implements RedisScripts {
     static Object clientOf(RedisConnectionFactory factory, StoreSpec store) {
         // A static master/replica factory's native client has no URI of its own (its nodes live in the factory's
         // connection provider), so the store could not connect on it (#1445): the adapter keeps the factory's topology.
-        if (factory instanceof LettuceConnectionFactory lettuce && lettuce.isRunning() && !isStaticMasterReplica(lettuce)) {
-            AbstractRedisClient client = lettuce.getNativeClient();
+        if (ClassUtils.isPresent(LETTUCE_CLIENT, factory.getClass().getClassLoader())) {
+            Object client = LettuceSupport.nativeClient(factory);
             if (client != null) {
                 return client;
             }
@@ -120,17 +117,8 @@ public final class SpringDataRedisScripts implements RedisScripts {
      * Whether the factory is on a {@link RedisStaticMasterReplicaConfiguration}, which it does not tell: its
      * configuration field is read, and a factory whose field cannot be read counts as none (the native client as before).
      */
-    static boolean isStaticMasterReplica(LettuceConnectionFactory factory) {
-        Field field = ReflectionUtils.findField(LettuceConnectionFactory.class, CONFIGURATION_FIELD);
-        if (field == null) {
-            return false;
-        }
-        try {
-            ReflectionUtils.makeAccessible(field);
-            return ReflectionUtils.getField(field, factory) instanceof RedisStaticMasterReplicaConfiguration;
-        } catch (RuntimeException inaccessible) {
-            return false;
-        }
+    static boolean isStaticMasterReplica(RedisConnectionFactory factory) {
+        return ClassUtils.isPresent(LETTUCE_CLIENT, factory.getClass().getClassLoader()) && LettuceSupport.isStaticMasterReplica(factory);
     }
 
     @Override
@@ -144,8 +132,8 @@ public final class SpringDataRedisScripts implements RedisScripts {
             keysAndArgs[i++] = arg.getBytes(StandardCharsets.UTF_8);
         }
         try (RedisConnection connection = factory.getConnection()) {
-            List<Object> reply = run(connection, sha, script, keys.size(), keysAndArgs);
             int count = replicas(connection);
+            List<Object> reply = run(connection, sha, script, keys.size(), keysAndArgs);
             if (count > 0) {
                 Object acknowledged = waitFor(connection, count);
                 long acks = acknowledged instanceof Number number ? number.longValue() : Long.parseLong(String.valueOf(acknowledged));
@@ -164,8 +152,8 @@ public final class SpringDataRedisScripts implements RedisScripts {
     /** {@code WAIT}; a Lettuce connection needs to be told that the reply is an integer. */
     private Object waitFor(RedisConnection connection, int count) {
         byte[] millis = bytes(waitMillis(timeout));
-        if (connection instanceof LettuceConnection lettuce) {
-            return lettuce.execute("WAIT", new IntegerOutput<>(ByteArrayCodec.INSTANCE), bytes(count), millis);
+        if (ClassUtils.isPresent(LETTUCE_CLIENT, connection.getClass().getClassLoader())) {
+            return LettuceSupport.waitFor(connection, count, millis);
         }
         return connection.execute("WAIT", bytes(count), millis);
     }
@@ -239,5 +227,40 @@ public final class SpringDataRedisScripts implements RedisScripts {
 
     private static byte[] bytes(long value) {
         return Long.toString(value).getBytes(StandardCharsets.US_ASCII);
+    }
+
+    /** Loads Lettuce types only once Lettuce is known to be present on the classpath. */
+    private static final class LettuceSupport {
+        static Object nativeClient(RedisConnectionFactory factory) {
+            if (factory instanceof org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory lettuce
+                && lettuce.isRunning() && !isStaticMasterReplica(lettuce)) {
+                return lettuce.getNativeClient();
+            }
+            return null;
+        }
+
+        static boolean isStaticMasterReplica(RedisConnectionFactory factory) {
+            if (!(factory instanceof org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory)) {
+                return false;
+            }
+            Field field = ReflectionUtils.findField(org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory.class, CONFIGURATION_FIELD);
+            if (field == null) {
+                return false;
+            }
+            try {
+                ReflectionUtils.makeAccessible(field);
+                return ReflectionUtils.getField(field, factory) instanceof RedisStaticMasterReplicaConfiguration;
+            } catch (RuntimeException inaccessible) {
+                return false;
+            }
+        }
+
+        static Object waitFor(RedisConnection connection, int count, byte[] millis) {
+            if (connection instanceof org.springframework.data.redis.connection.lettuce.LettuceConnection lettuce) {
+                return lettuce.execute("WAIT", new io.lettuce.core.output.IntegerOutput<>(io.lettuce.core.codec.ByteArrayCodec.INSTANCE),
+                    bytes(count), millis);
+            }
+            return connection.execute("WAIT", bytes(count), millis);
+        }
     }
 }

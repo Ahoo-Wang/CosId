@@ -108,13 +108,13 @@ public OrderService(IdGenerator ids, @Qualifier("order") IdGenerator orderIds, C
 - [配置参考](https://cosid.ahoo.me/zh/reference/config/basic.html)：每个 `cosid.*` 属性及其默认值。
 - [运维](https://cosid.ahoo.me/zh/guide/operations/production.html)：生产环境清单、指标、健康检查、故障排查。
 - [从 4.x 迁移](https://cosid.ahoo.me/zh/guide/migration/from-4x.html)。
-- 设计文档：[`docs/architecture/`](./docs/architecture/README.md)（决策 D1–D30）。
+- 设计文档：[`docs/architecture/`](./docs/architecture/README.md)（决策 D1–D51）。
 
 [示例](./examples/README.md)是可运行的应用：`segment-jdbc`、`snowflake-redis` 与 `server`。
 
 ## 性能
 
-5.0 在任何场景下都不得慢于 4.x：每个[基准](https://cosid.ahoo.me/zh/reference/performance/benchmark.html)都分别在已发布的 4.1.0 与 5.0 上运行，对比结果是发布门槛。结果存放在 [`docs/jmh/`](./docs/jmh)。号段 ID 的热路径是一次原子加；Snowflake ID 是一个很短的临界区，从不在锁内等待。
+5.0 在任何场景下都不得慢于 4.x：每个[基准](https://cosid.ahoo.me/zh/reference/performance/benchmark.html)都分别在已发布的 4.1.1 与 5.0 上运行，对比结果是发布门槛。结果存放在 [`docs/jmh/`](./docs/jmh)。号段 ID 的热路径是一次原子加；Snowflake ID 是一个很短的临界区，从不在锁内等待。
 
 ## 参与贡献
 

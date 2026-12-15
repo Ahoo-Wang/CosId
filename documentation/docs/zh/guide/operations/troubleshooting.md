@@ -8,7 +8,7 @@
 | 时间型生成器需要 `machine` | 添加 `cosid.machine.leased`（或 `static`） |
 | `nodeBits` 小于 `machine.bits` | 布局容纳不下槽位：调小 `bits`（`JS_SAFE_*` 最多为 3）或加宽 `node-bits` |
 | 存储超时大于 `reserve-timeout` | 自行执行补充的调用方受存储超时约束：保持 `timeout ≤ reserve-timeout` |
-| `NamespaceMismatchException` | 该命名空间首次使用时的 `{limit, tolerance}` 与当前不同：各处使用相同的 `bits` 与 `tolerance`，或换一个命名空间 |
+| `NamespaceMismatchException` | 该命名空间首次使用时的 `{limit, tolerance, slotOffset}` 与当前不同：各处使用相同的 `bits`、`tolerance` 与 `slot-offset`，或换一个命名空间 |
 | `acquireTimeout` 后槽位耗尽 | `2^bits` 以下的槽位全部被占用：实例数多于槽位数，或崩溃的持有者的租约尚未过期（最多 `ttl`） |
 | Bean 名已被占用 | 生成器名与另一个 Bean 冲突：重命名其中一个 |
 | cosid-server：未配置 token | 设置 `cosid.server.auth.tokens` 或 `clients`，或者（仅限可信网络）`allow-anonymous: true` |

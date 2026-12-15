@@ -46,8 +46,7 @@ cosid:
 
 ## 表结构
 
-脚本在 jar 中，位于 `me/ahoo/cosid/store/jdbc/schema-{mysql,postgresql,sqlserver,h2}.sql`（MySQL 与 MariaDB
-共用一个），按默认表名编写：
+脚本在 jar 中，位于 `me/ahoo/cosid/store/jdbc/schema-{mysql,mariadb,postgresql,sqlserver,h2}.sql`，按默认表名编写：
 
 ```sql
 create table cosid_range (
@@ -68,10 +67,12 @@ create table cosid_slot (
     next_floor_ms  bigint       not null default 0,
     primary key (namespace, slot)
 );
+create index cosid_slot_last_owner_key on cosid_slot (namespace, last_owner_key);
 create table cosid_namespace (
     namespace    varchar(100) not null primary key,
     slot_limit   integer      not null,
-    tolerance_ms bigint       not null
+    tolerance_ms bigint       not null,
+    slot_offset  integer      not null default 0
 );
 ```
 
@@ -87,7 +88,7 @@ create table cosid_namespace (
   时存储抛出 `RangeExhaustedException`。
 - **SQL 代理**（同 4.x）：小于 size 的 `next_value` 不可能是本语句写入的值，reserve 失败而不发出区间；MySQL / MariaDB 上若语句没有返回
   generated key、而该 key 既未封存也未满，同样失败。位于会改写或丢失 `last_insert_id` 的代理之后、或使用读写分离时，设置 `fetchPlan: transaction`。
-- **acquire**：命名空间首次使用时记录 `{limit, tolerance}` 并创建 `limit` 行槽位。随后一次非锁定读取返回候选槽位
+- **acquire**：命名空间首次使用时记录 `{limit, tolerance, slotOffset}` 并创建 `limit` 行槽位。随后一次非锁定读取返回候选槽位
   （该 owner key 的行、preferred 槽位、前几个空闲槽位）及存储时钟。槽位选择的每一步是一次自动提交的比较并交换，
   `update … where namespace = ? and slot = ? and
   fence = ? and … (free by the database clock)`；影响 0 行则换下一个候选。新的持有者需要两次往返。

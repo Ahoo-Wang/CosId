@@ -10,6 +10,8 @@ public class Order {
 }
 ```
 
+支持的 `@Id` / `@CosId` 字段类型：`long` / `Long`、`int` / `Integer`、`String`，以及 `java.util.UUID`（搭配 `uuidv7` 生成器）。
+
 它默认关闭，与 4.x 相同：
 
 | 属性 | 默认值 |

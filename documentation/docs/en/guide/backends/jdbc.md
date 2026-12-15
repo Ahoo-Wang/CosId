@@ -46,8 +46,8 @@ The store never closes a `DataSource` it was given. In code: `JdbcStore.of(dataS
 
 ## Schema
 
-The scripts are in the jar, at `me/ahoo/cosid/store/jdbc/schema-{mysql,postgresql,sqlserver,h2}.sql` (MySQL and MariaDB
-share one), ready for the default names:
+The scripts are in the jar, at `me/ahoo/cosid/store/jdbc/schema-{mysql,mariadb,postgresql,sqlserver,h2}.sql`, ready for
+the default names:
 
 ```sql
 create table cosid_range (
@@ -68,10 +68,12 @@ create table cosid_slot (
     next_floor_ms  bigint       not null default 0,
     primary key (namespace, slot)
 );
+create index cosid_slot_last_owner_key on cosid_slot (namespace, last_owner_key);
 create table cosid_namespace (
     namespace    varchar(100) not null primary key,
     slot_limit   integer      not null,
-    tolerance_ms bigint       not null
+    tolerance_ms bigint       not null,
+    slot_offset  integer      not null default 0
 );
 ```
 
@@ -90,7 +92,7 @@ Rows are never deleted (D23): a sealed key keeps its value. Physical clean-up of
   instead of handing out a range; on MySQL / MariaDB so does a reserve that returned no generated key for a key that is
   neither sealed nor full. Behind a proxy that rewrites or loses `last_insert_id`, or with read-write splitting, set
   `fetchPlan: transaction`.
-- **acquire**: the first use of a namespace records `{limit, tolerance}` and creates its `limit` slot rows. Then one
+- **acquire**: the first use of a namespace records `{limit, tolerance, slotOffset}` and creates its `limit` slot rows. Then one
   non-locking read returns the candidates (the owner key's rows, the preferred slot, the first free slots) with the store
   clock. Each step of the slot choice is one auto-commit compare-and-set, `update … where namespace = ? and slot = ? and
   fence = ? and … (free by the database clock)`; zero rows moves on to the next candidate. A new owner takes two round

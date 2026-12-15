@@ -47,9 +47,9 @@ duplicate ids. The provider logs a start-up `WARN` for every store with a weaker
 
 | Collection | Documents |
 |---|---|
-| `cosid_range` | `{_id: key, next, sealed}`; `findOneAndUpdate` with upsert and a pipeline `next = ifNull(next, initialOffset) + size`, filtered on `sealed != true`; E11000 (a concurrent upsert) is retried once |
+| `cosid_range` | `{_id: key, next, sealed}`; `findOneAndUpdate` with upsert and a pipeline `next = ifNull(next, initialOffset) + size`, filtered on `sealed != true`; E11000 (a concurrent upsert) is retried up to 3 attempts |
 | `cosid_slot` | `{ns, slot, …}` with a unique index on `(ns, slot)` and one on `(ns, lastOwnerKey)` for the slots an owner key holds or held last, all slots created up front; each step of the slot choice is a `findOneAndUpdate` whose filter tests "free" with `$expr` and `$$NOW` and carries the fence |
-| `cosid_namespace` | `{limit, toleranceMs}` of each namespace |
+| `cosid_namespace` | `{limit, toleranceMs, slotOffset}` of each namespace |
 
 The store clock is `$$NOW`.
 

@@ -32,7 +32,7 @@ features:
   details: "机器号槽位以时间窗口的形式租用：相继持有者的窗口永不重叠，这条规则在存储内部维护。时钟偏差、GC 停顿与故障切换只影响可用性，绝不影响唯一性。"
 - title: 全部策略
   icon: 🌐
-  details: "Snowflake（任意 Layout，毫秒或秒，JS 安全）、80 位 CosId、按时间预算自动调整步长的号段，以及按年、月、日分期的周期号段。"
+  details: "Snowflake（任意 Layout，毫秒或秒，JS 安全）、80 位 CosId、免协调 UUIDv7、按时间预算自动调整步长的号段，以及按年、月、日分期的周期号段。"
 - title: 一个运行时
   icon: 🧩
   details: "Spring Boot、cosid-server 与纯 Java 都从同一套配置模型启动同一个 CosIdRuntime；存储只声明一次，可自由混用。"

@@ -32,12 +32,17 @@ key 为 `{namespace}/{generator}`，周期号段为 `{namespace}/{generator}/{pe
 ## SegmentGenerator 及其批量策略
 
 ```java
-public record BatchPolicy(long step,                 // default 100: the smallest reservation
-                          long initialOffset,        // default 1, as in 4.x
-                          Duration lookahead,        // default 1s: how long the ids at hand should last; 0 = no prefetch
-                          long maxBatch,             // default max(step × 1000, 2^20), rounded to step
-                          Duration reserveTimeout,   // default 3s: how long a caller waits for a refill
-                          Optional<Duration> rangeTtl) {}  // default none: drop a range unused this long
+public final class BatchPolicy {                     // built with BatchPolicy.builder(); BatchPolicy.DEFAULT for all defaults
+    long step();                                     // default 100: the smallest reservation
+    long initialOffset();                            // default 1, as in 4.x
+    Duration lookahead();                            // default 1s: how long the ids at hand should last; 0 = no prefetch
+    long maxBatch();                                 // default max(step × 1000, 2^20), rounded to step
+    Duration reserveTimeout();                       // default 3s: how long a caller waits for a refill
+    Optional<Duration> rangeTtl();                   // default none: drop a range unused this long
+    public static Builder builder();
+    public BatchPolicy withStep(long step);
+    public BatchPolicy withLookahead(Duration lookahead);
+}
 ```
 
 - **按时间预算确定大小。** 一次预留为 `min(maxBatch, roundUp(rate × lookahead, step))`，至少为 `step`。繁忙的生成器取更大的区间，
@@ -59,8 +64,11 @@ public record BatchPolicy(long step,                 // default 100: the smalles
 public final class PeriodicSegmentGenerator implements GroupedIdGenerator, AutoCloseable {
     public GroupedId generate();          // GroupedId(period, value): ("20261027", 42)
 }
-public record PeriodicPolicy(Duration prewarm,             // default 1m
-                             Optional<Duration> sealAfter) {} // default none
+public final class PeriodicPolicy {       // built with PeriodicPolicy.builder(); PeriodicPolicy.DEFAULT for defaults
+    Duration prewarm();                   // default 1m
+    Optional<Duration> sealAfter();       // default none
+    public static Builder builder();
+}
 ```
 
 - `Period.YEAR`、`YEAR_MONTH`、`YEAR_MONTH_DAY` 分别给出 key `2026`、`202610`、`20261027`；**时区显式指定**（4.x 使用服务器的默认时区）。

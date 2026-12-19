@@ -21,7 +21,7 @@ repositories {
 }
 
 dependencies {
-    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.2.0"))
+    implementation(platform("org.springframework.boot:spring-boot-dependencies:4.2.1"))
     implementation("me.ahoo.cosid:cosid-spring-boot-starter:$cosidVersion")
     implementation("me.ahoo.cosid:cosid-store-redis:$cosidVersion")
     implementation("me.ahoo.cosid:cosid-store-mongo:$cosidVersion")

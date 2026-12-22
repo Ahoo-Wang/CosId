@@ -80,7 +80,12 @@ class ClusterRedirectTest {
                     return done;
                 });
             return (StatefulRedisConnection<String, String>) Proxy.newProxyInstance(getClass().getClassLoader(),
-                new Class<?>[] {StatefulRedisConnection.class}, (proxy, method, args) -> "async".equals(method.getName()) ? async : null);
+                new Class<?>[] {StatefulRedisConnection.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "async" -> async;
+                    case "isOpen" -> true;
+                    case "addListener", "removeListener" -> null;
+                    default -> throw new UnsupportedOperationException(method.getName());
+                });
         }
     }
 

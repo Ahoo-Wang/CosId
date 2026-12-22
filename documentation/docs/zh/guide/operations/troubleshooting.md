@@ -33,6 +33,7 @@
 
 - 带 `WAIT` 的写入之后出现 `RedisStoreException`：在超时时间内确认的副本数不足。结果未知，操作会被重试。
   持续失败说明有副本宕机：要么恢复它，要么在清楚后果的前提下调低 `options.wait`。
+  如果消息说的是连接断开（connection was lost），则与副本数无关：应检查网络、空闲超时与故障转移，而不是调整 `options.wait`。
 - 带副本时，共享的 `StatefulRedisConnection` 客户端在打开时失败：`WAIT` 不能在共享连接上执行。
   请改为向存储提供 `RedisClient`。
 

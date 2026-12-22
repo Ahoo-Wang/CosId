@@ -17,11 +17,11 @@ import me.ahoo.cosid.CosIdException;
 import me.ahoo.cosid.store.StoreTimeoutException;
 
 /**
- * A Redis store operation failed: Redis returned an error, did not answer within the store timeout, or the replicas
- * did not acknowledge the write ({@code WAIT}, 06-stores.md §2.2). The outcome of the write is unknown: the caller
- * must not use a range or ceiling it did not receive, and may retry (05-machine-lease.md §2.2: renew and acquire are
- * idempotent; a lost range is a gap, D19). When Redis did not answer in time, the cause is a
- * {@link StoreTimeoutException}.
+ * A Redis store operation failed: Redis returned an error, did not answer within the store timeout, the replicas did
+ * not acknowledge the write ({@code WAIT}, 06-stores.md §2.2), or the connection was lost before they did. The outcome
+ * of the write is unknown: the caller must not use a range or ceiling it did not receive, and may retry
+ * (05-machine-lease.md §2.2: renew and acquire are idempotent; a lost range is a gap, D19). When Redis did not answer in
+ * time, the cause is a {@link StoreTimeoutException}.
  */
 public class RedisStoreException extends CosIdException {
     public RedisStoreException(String message) {

@@ -18,7 +18,6 @@ import me.ahoo.cosid.migration.StoreLocation;
 import me.ahoo.cosid.store.redis.RedisStore;
 
 import io.lettuce.core.ScriptOutputType;
-import io.lettuce.core.api.sync.RedisCommands;
 import io.lettuce.core.cluster.api.sync.RedisClusterCommands;
 
 import java.io.IOException;
@@ -40,6 +39,7 @@ import java.util.TreeSet;
 public final class RedisTarget implements TargetAdmin {
     private static final String RAISE = resource(RedisTarget.class, "redis-raise.lua");
     private static final String PREPARE = resource(RedisStore.class, "slot-row.lua") + "\n" + resource(RedisTarget.class, "redis-prepare.lua");
+    private static final String RERUN = "it makes the write again, and 5.0 values only ever rise";
     private static final String SEALED = "}:sealed";
     private final RedisConnection redis;
 
@@ -100,11 +100,9 @@ public final class RedisTarget implements TargetAdmin {
         if (next < 0) {
             throw new IllegalArgumentException("next must not be negative: " + next);
         }
-        // On the connection WAIT then counts (R2-mig-03).
         String redisKey = rangeKey(key);
-        RedisCommands<String, String> node = redis.commandsFor(redisKey);
-        List<Object> reply = node.eval(RAISE, ScriptOutputType.MULTI, new String[]{redisKey, redisKey + ":sealed"}, Long.toString(next));
-        redis.replicated(node, redisKey);
+        List<Object> reply = redis.replicated(redisKey, RERUN,
+            node -> node.eval(RAISE, ScriptOutputType.MULTI, new String[]{redisKey, redisKey + ":sealed"}, Long.toString(next)));
         return new RangeState(key, Long.parseLong(String.valueOf(reply.get(0))), "1".equals(String.valueOf(reply.get(1))));
     }
 
@@ -171,11 +169,9 @@ public final class RedisTarget implements TargetAdmin {
     @Override
     public NamespaceState prepare(String namespace, int limit, long toleranceMillis, int slotOffset, long nextFloor) {
         String metaKey = nsKey(namespace, "meta");
-        RedisCommands<String, String> node = redis.commandsFor(metaKey);
-        List<Object> reply = node.eval(PREPARE, ScriptOutputType.MULTI,
+        List<Object> reply = redis.replicated(metaKey, RERUN, node -> node.eval(PREPARE, ScriptOutputType.MULTI,
             new String[]{metaKey, nsKey(namespace, "slot"), nsKey(namespace, "free"), nsKey(namespace, "live")},
-            Integer.toString(limit), Long.toString(toleranceMillis), Long.toString(nextFloor), Integer.toString(slotOffset));
-        redis.replicated(node, metaKey);
+            Integer.toString(limit), Long.toString(toleranceMillis), Long.toString(nextFloor), Integer.toString(slotOffset)));
         String status = String.valueOf(reply.get(0));
         if ("mismatch".equals(status)) {
             NamespaceState recorded = new NamespaceState(Integer.parseInt(String.valueOf(reply.get(1))), Long.parseLong(String.valueOf(reply.get(2))),

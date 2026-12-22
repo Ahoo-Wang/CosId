@@ -60,8 +60,10 @@ What the store does with the client it is given (`StoreConfig.client`, or the co
 | `StatefulRedisConnection` / `StatefulRedisClusterConnection` | runs on it and never closes it; `wait` must resolve to 0, since `WAIT` must not block a shared connection |
 | none | creates a client from `uri` and closes it |
 
-A write that fewer replicas acknowledge fails with `RedisStoreException`. Its outcome is unknown, so acquire, renew and
-reserve may be retried; a lost range is only a gap.
+A write that fewer replicas acknowledge fails with `RedisStoreException`, and so does one whose connection is lost after
+it and before `WAIT` is answered: `WAIT` only covers the writes of its own connection, so the answer it gets after a
+reconnect does not count. The outcome is unknown then, so acquire, renew and reserve may be retried; a lost range is only
+a gap. A `RedisScripts` bean of your own must keep to the same rule.
 
 ## Keys
 

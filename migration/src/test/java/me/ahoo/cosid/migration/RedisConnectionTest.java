@@ -58,6 +58,20 @@ class RedisConnectionTest {
         assertThat(calls, is(List.of("info", "waitForReplication 1 5000")));
         IllegalStateException lost = assertThrows(IllegalStateException.class, () -> replicated(new ArrayList<>(), "connected_slaves:1", 0L));
         assertThat(lost.getMessage(), containsString("The write of [k] reached no replica within PT5S"));
+        assertThat(lost.getMessage(), containsString("run the step again: it writes again"));
+    }
+
+    @Test
+    void aWriteOnAClosedConnectionFailsAndNoListenerStaysBehind() {
+        // A cluster node connection that is closed hands what is pending to another one, maybe before it tells of the disconnect.
+        List<String> listeners = new ArrayList<>();
+        assertThat(replicated(new ArrayList<>(), "connected_slaves:1", 1L, true, listeners), is(true));
+        assertThat(listeners, is(List.of("addListener", "removeListener")));
+        listeners.clear();
+        IllegalStateException lost = assertThrows(IllegalStateException.class,
+            () -> replicated(new ArrayList<>(), "connected_slaves:1", 1L, false, listeners));
+        assertThat(lost.getMessage(), containsString("The connection to Redis was lost during the write of [k]"));
+        assertThat("after a failure too", listeners, is(List.of("addListener", "removeListener")));
     }
 
     @Test
@@ -82,12 +96,12 @@ class RedisConnectionTest {
             RedisClusterCommands.class.getClassLoader(), new Class<?>[]{RedisClusterCommands.class}, (proxy, method, args) -> {
                 throw new AssertionError("the routing connection was used for " + method.getName());
             });
-        try (RedisTarget target = new RedisTarget(new RedisConnection(() -> { }, () -> { }, routing, true, key -> node))) {
+        try (RedisTarget target = new RedisTarget(new RedisConnection(() -> { }, () -> { }, routing, true, key -> connection(node)))) {
             assertThat(target.raise("app/order", 42).next(), is(42L));
         }
         assertThat(calls, is(List.of("eval", "info", "waitForReplication")));
         calls.clear();
-        try (RedisSource source = new RedisSource(new RedisConnection(() -> { }, () -> { }, routing, true, key -> node))) {
+        try (RedisSource source = new RedisSource(new RedisConnection(() -> { }, () -> { }, routing, true, key -> connection(node)))) {
             assertThat(source.seal("app", "order", 1000), is(1100L));
         }
         assertThat(calls, is(List.of("get", "incrby", "info", "waitForReplication")));
@@ -117,7 +131,7 @@ class RedisConnectionTest {
         AtomicInteger lookups = new AtomicInteger();
         try (RedisTarget target = new RedisTarget(new RedisConnection(() -> { }, () -> { }, routing, true, key -> {
             lookups.incrementAndGet();
-            return node;
+            return connection(node);
         }))) {
             assertThat(target.raise("app/order", 42).next(), is(42L));
         }
@@ -144,16 +158,14 @@ class RedisConnectionTest {
             IntStream.range(0, 16384).boxed().toList(), EnumSet.of(RedisClusterNode.NodeFlag.UPSTREAM))));
         RedisCommands<String, String> sync = (RedisCommands<String, String>) Proxy.newProxyInstance(RedisCommands.class.getClassLoader(),
             new Class<?>[]{RedisCommands.class}, (proxy, method, args) -> null);
-        StatefulRedisConnection<String, String> nodeConnection = (StatefulRedisConnection<String, String>) Proxy.newProxyInstance(
-            StatefulRedisConnection.class.getClassLoader(), new Class<?>[]{StatefulRedisConnection.class},
-            (proxy, method, args) -> "sync".equals(method.getName()) ? sync : null);
+        StatefulRedisConnection<String, String> nodeConnection = connection(sync);
         StatefulRedisClusterConnection<String, String> cluster = (StatefulRedisClusterConnection<String, String>) Proxy.newProxyInstance(
             StatefulRedisClusterConnection.class.getClassLoader(), new Class<?>[]{StatefulRedisClusterConnection.class}, (proxy, method, args) -> switch (method.getName()) {
                 case "getPartitions" -> partitions;
                 case "getConnection" -> "node-1".equals(args[0]) ? nodeConnection : null;
                 default -> throw new UnsupportedOperationException(method.getName());
             });
-        assertThat(RedisConnection.clusterNode(cluster, "cosid:{app}:slot"), sameInstance(sync));
+        assertThat(RedisConnection.clusterNode(cluster, "cosid:{app}:slot"), sameInstance(nodeConnection));
 
         AtomicInteger closed = new AtomicInteger();
         RedisConnection connection = new RedisConnection(() -> {
@@ -162,15 +174,19 @@ class RedisConnectionTest {
         }, () -> {
             closed.incrementAndGet();
             throw new IllegalStateException("connection close error");
-        }, sync, true, key -> sync);
+        }, sync, true, key -> nodeConnection);
         assertThat(connection.commands(), sameInstance(sync));
         assertThat(connection.cluster(), is(true));
         connection.close();
         assertThat("both connection and client close run even when throwing", closed.get(), is(2));
     }
 
-    @SuppressWarnings("unchecked")
     private static boolean replicated(List<String> calls, String info, long acknowledged) {
+        return replicated(calls, info, acknowledged, true, new ArrayList<>());
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean replicated(List<String> calls, String info, long acknowledged, boolean open, List<String> listeners) {
         RedisCommands<String, String> node = (RedisCommands<String, String>) Proxy.newProxyInstance(RedisCommands.class.getClassLoader(),
             new Class<?>[]{RedisCommands.class}, (proxy, method, args) -> switch (method.getName()) {
                 case "info" -> {
@@ -183,9 +199,29 @@ class RedisConnectionTest {
                 }
                 default -> throw new UnsupportedOperationException(method.getName());
             });
-        try (RedisConnection redis = new RedisConnection(() -> { }, () -> { }, null, false, key -> node)) {
-            redis.replicated("k");
+        try (RedisConnection redis = new RedisConnection(() -> { }, () -> { }, null, false, key -> connection(node, open, listeners))) {
+            return redis.replicated("k", "it writes again", commands -> true);
         }
-        return true;
+    }
+
+    /** An open connection that runs {@code commands} and never drops (ReplicatedWriteTest has one that does). */
+    private static StatefulRedisConnection<String, String> connection(RedisCommands<String, String> commands) {
+        return connection(commands, true, new ArrayList<>());
+    }
+
+    /** {@code listeners} gets the name of each method that adds or removes one. */
+    @SuppressWarnings("unchecked")
+    private static StatefulRedisConnection<String, String> connection(RedisCommands<String, String> commands, boolean open,
+                                                                      List<String> listeners) {
+        return (StatefulRedisConnection<String, String>) Proxy.newProxyInstance(StatefulRedisConnection.class.getClassLoader(),
+            new Class<?>[]{StatefulRedisConnection.class}, (proxy, method, args) -> switch (method.getName()) {
+                case "sync" -> commands;
+                case "isOpen" -> open;
+                case "addListener", "removeListener" -> {
+                    listeners.add(method.getName());
+                    yield null;
+                }
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
     }
 }

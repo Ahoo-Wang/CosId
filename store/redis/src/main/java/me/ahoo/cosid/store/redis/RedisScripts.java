@@ -22,7 +22,10 @@ import java.util.List;
  *
  * <p>An implementation must not return before the write of the script is <em>acknowledged</em> as far as the
  * deployment requires (06 §2.2): with replicas, the store relies on it to run {@code WAIT} after the script on the same
- * connection and to fail the call when the replicas do not acknowledge in time.
+ * connection and to fail the call when the replicas do not acknowledge in time. The same connection means the same
+ * physical one, since {@code WAIT} only counts the replicas that have the writes of the connection it runs on. A client
+ * that reconnects and replays a pending {@code WAIT} gets the reply of a connection that wrote nothing: it must not count
+ * as an acknowledgement, so a call whose connection was lost after the script and before {@code WAIT} was answered fails.
  */
 @FunctionalInterface
 public interface RedisScripts {
@@ -34,7 +37,8 @@ public interface RedisScripts {
      * @param keys   the keys, {@code KEYS} of the script
      * @param args   the arguments, {@code ARGV} of the script
      * @return the multi-bulk reply of the script; bulk strings as {@link String}, integers as {@link Long}
-     * @throws RedisStoreException if Redis fails, times out or does not acknowledge the write
+     * @throws RedisStoreException if Redis fails, times out or does not acknowledge the write, or if the connection was
+     *                             lost before it did
      */
     List<Object> eval(String sha, String script, List<String> keys, List<String> args);
 }

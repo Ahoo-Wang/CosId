@@ -58,8 +58,9 @@ cosid:
 | `StatefulRedisConnection` / `StatefulRedisClusterConnection` | 在其上执行且绝不关闭它；`wait` 必须解析为 0，因为 `WAIT` 不能阻塞共享连接 |
 | 无 | 根据 `uri` 创建客户端并负责关闭 |
 
-确认副本数不足的写入以 `RedisStoreException` 失败。其结果未知，因此 acquire、renew 与 reserve 可以重试；
-丢失的区间只是一个间隙。
+确认副本数不足的写入以 `RedisStoreException` 失败；写入之后、`WAIT` 得到应答之前连接断开的写入也同样失败：`WAIT` 只覆盖它自己那条连接上的写入，
+因此重连之后得到的应答不算数。此时写入的结果未知，因此 acquire、renew 与 reserve 可以重试；丢失的区间只是一个间隙。
+应用自己提供的 `RedisScripts` Bean 也必须遵守同样的规则。
 
 ## Key
 

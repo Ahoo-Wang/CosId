@@ -52,6 +52,8 @@ import java.util.regex.Pattern;
 public final class FlatConfig {
     private static final ObjectMapper YAML = new YAMLMapper(new YAMLFactory());
     private static final Pattern SIMPLE_DURATION = Pattern.compile("([+-]?\\d+)([a-zA-Z]{0,2})");
+    /** The names whose misreading makes a counter that services share look like the service's own, found in every spelling. */
+    private static final Set<String> ANY_SPELLING = Set.of("namespace", "share");
     private static final Set<String> MAP_PARENTS = Set.of("cosid.segment.provider", "cosid.snowflake.provider", "cosid.generators", "cosid.stores");
     private final Map<String, String> values;
     /** The dotted YAML keys without brackets under a map that were ignored, as written, in order. */
@@ -264,7 +266,10 @@ public final class FlatConfig {
                 kebab.append(c);
             }
         }
-        return kebab.toString().toLowerCase(Locale.ROOT);
+        String name = kebab.toString().toLowerCase(Locale.ROOT);
+        // Spring compares names without case and dashes: NAMESPACE, nameSpace and name_space all bind to namespace.
+        String word = name.replace("-", "");
+        return ANY_SPELLING.contains(word) ? word : name;
     }
 
     /**

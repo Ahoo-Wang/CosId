@@ -224,7 +224,7 @@ class FlatConfigDottedNamesTest {
     void converterKeepsStepAndMatchesMigratedKey() {
         ApplyResult.SegmentResult segment = new ApplyResult.SegmentResult("shop", "orders.Order", "shop/orders.Order", 100, 101, 101, null);
         ApplyResult result = new ApplyResult(ApplyResult.FORMAT, "plan-sha", "shop", null, null, null, null, List.of(), 0, 0, 0, 0, null, 0,
-            false, 0, 0, null, List.of(segment), List.of(), null, null, null);
+            false, 0, 0, null, List.of(segment), List.of(), null, null, null, null);
         ConfigConverter.Conversion conversion = new ConfigConverter(ZoneId.of("Asia/Shanghai")).convert(FlatConfig.ofYaml(YAML), result);
         assertThat(conversion.unmigratedSegments(result), is(List.of()));
         Map<String, Object> generators = (Map<String, Object>) ((Map<String, Object>) conversion.model().get("cosid")).get("generators");
@@ -249,6 +249,16 @@ class FlatConfigDottedNamesTest {
         assertThat(FlatConfig.canonical("cosid.segment.provider.biz_order.step"), is("cosid.segment.provider.biz_order.step"));
         assertThat(FlatConfig.canonical("cosid.machine.machine-bit"), is("cosid.machine.machine-bit"));
         assertThat(FlatConfig.canonical("cosid.foo[0].bar"), is("cosid.foo[0].bar"));
+    }
+
+    @Test
+    void theNamespaceIsFoundInEverySpellingAndNoEntryNameIsTouched() {
+        for (String spelling : List.of("namespace", "nameSpace", "NAMESPACE", "name-space", "name_space", "Namespace")) {
+            assertThat(FlatConfig.canonical("cosid.segment.provider.order." + spelling), is("cosid.segment.provider.order.namespace"));
+        }
+        assertThat(FlatConfig.canonical("cosid.segment.SHARE.namespace"), is("cosid.segment.share.namespace"));
+        assertThat(FlatConfig.canonical("cosid.segment.provider.nameSpace.step"), is("cosid.segment.provider.nameSpace.step"));
+        assertThat(FlatConfig.canonical("cosid.segment.provider.SHARE.step"), is("cosid.segment.provider.SHARE.step"));
     }
 
     @Test
@@ -352,7 +362,7 @@ class FlatConfigDottedNamesTest {
         assertThat(legacy.extraNamespaces().get("custom"), is(Set.of("Orders.Order")));
         ApplyResult.SegmentResult segment = new ApplyResult.SegmentResult("shop", "Orders.Order", "shop/Orders.Order", 100, 101, 101, null);
         ApplyResult result = new ApplyResult(ApplyResult.FORMAT, "plan-sha", "shop", null, null, null, null, List.of(), 0, 0, 0, 0, null, 0,
-            false, 0, 0, null, List.of(segment), List.of(), null, null, null);
+            false, 0, 0, null, List.of(segment), List.of(), null, null, null, null);
         ConfigConverter.Conversion conversion = new ConfigConverter(ZoneId.of("Asia/Shanghai")).convert(config, result);
         assertThat(conversion.unmigratedSegments(result), is(List.of()));
         Map<String, Object> generators = (Map<String, Object>) ((Map<String, Object>) conversion.model().get("cosid")).get("generators");
@@ -378,7 +388,7 @@ class FlatConfigDottedNamesTest {
         assertThat(legacy.groupPatterns(), is(Map.of("orders.Order", "yyyyMM")));
         ApplyResult.SegmentResult segment = new ApplyResult.SegmentResult("shop", "orders.Order", "shop/orders.Order/202611", 100, 101, 101, null);
         ApplyResult result = new ApplyResult(ApplyResult.FORMAT, "plan-sha", "shop", null, null, null, null, List.of(), 0, 0, 0, 0, null, 0,
-            false, 0, 0, null, List.of(segment), List.of(), null, null, null);
+            false, 0, 0, null, List.of(segment), List.of(), null, null, null, null);
         ConfigConverter.Conversion conversion = new ConfigConverter(ZoneId.of("Asia/Shanghai")).convert(config, result);
         assertThat(conversion.unmigratedSegments(result), is(List.of()));
         Map<String, Object> generators = (Map<String, Object>) ((Map<String, Object>) conversion.model().get("cosid")).get("generators");
@@ -421,7 +431,7 @@ class FlatConfigDottedNamesTest {
         assertThat(config.names("cosid.segment.provider"), is(Set.of("a.b.c")));
         ApplyResult.SegmentResult segment = new ApplyResult.SegmentResult("shop", "a.b.c", "shop/a.b.c", 100, 101, 101, null);
         ApplyResult result = new ApplyResult(ApplyResult.FORMAT, "plan-sha", "shop", null, null, null, null, List.of(), 0, 0, 0, 0, null, 0,
-            false, 0, 0, null, List.of(segment), List.of(), null, null, null);
+            false, 0, 0, null, List.of(segment), List.of(), null, null, null, null);
         ConfigConverter.Conversion conversion = new ConfigConverter(ZoneId.of("Asia/Shanghai")).convert(config, result);
         assertThat(conversion.unmigratedSegments(result), is(List.of()));
         Map<String, Object> generators = (Map<String, Object>) ((Map<String, Object>) conversion.model().get("cosid")).get("generators");

@@ -35,6 +35,8 @@ timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allo
    ```
    Read the report: every key with its new key and value, `NOT MIGRATED` keys and why, the W estimate, the layout checks
    and the warnings. Fix what it asks for (`--rename`, `--group-pattern`, `--slot-bits`, `--tolerance`) and plan again.
+   A segment in a namespace of its own needs a decision before `apply`:
+   [a counter several services share](#a-segment-counter-several-services-share).
    Passwords: `--from-option password=...` / `--to-option password=...` or `COSID_MIGRATION_FROM_PASSWORD` /
    `COSID_MIGRATION_TO_PASSWORD`, on every command; they are never written to `plan.json`.
 3. **Apply**:
@@ -83,9 +85,11 @@ and any key the side does not read is refused, so a misspelt table name cannot l
 
 Redis writes (the 4.x seal, the 5.0 raise, the slot preparation) wait for a replica: when the written node has a
 connected replica, each write is followed by `WAIT 1`, and the step stops with an error if no replica acknowledges
-within 5 s, since a failover would lose the write. Check the replication and run the step again. A node without
-replicas is not waited for. In a cluster the write and its `WAIT` go over the connection to the primary of the key's
-slot: `WAIT` counts the writes of its own connection only.
+within 5 s, since a failover would lose the write. It also stops when the connection is lost during the write or its
+`WAIT`: `WAIT` counts the writes of its own connection only, so what it answers after a reconnect says nothing. Check the
+replication and run the step again: a raise and a slot preparation are made again, and a seal is added once more, so each
+seal that a failed run had made moves the first 5.0 id of its segment up by the seal gap. A node without replicas is not
+waited for. In a cluster the write and its `WAIT` go over the connection to the primary of the key's slot.
 
 Key mapping (09 §4.1): `{ns}.{name}` → `{ns}/{name}`; grouped `{ns}.{name}@{groupKey}` → `{ns}/{name}/{period}`, every
 period, past ones included. A group key must be a 5.0 preset (`yyyy`, `yyyyMM`, `yyyyMMdd`), or its 4.x pattern is named
@@ -129,6 +133,7 @@ enabled; `--rename` overrides). 5.0 generator names cannot contain `/`. Keys tha
 | `segments[]` | `{sourceName, targetKey, lastMaxId, next, targetNext, sealedAt}`: `lastMaxId` bounds what 4.x reserved before the seal, `next = lastMaxId + 1 + gap`, `targetNext` the target after the write, `sealedAt` the 4.x value after the seal |
 | `machineTarget` | where the slots went when not in `target` (`--machine-to`) |
 | `generatorNamespace`, `machineNamespaces` | as in the plan, as `apply` found them prepared: `config` writes `cosid.machines.<machine>` from them |
+| `confirmedExclusive[]` | the 4.x namespaces of `--confirm-exclusive`: `config` converts their segments on it; missing in results before 5.1.2, whose `apply` did not ask |
 | `warnings[]` | everything else to read |
 
 ## Commands
@@ -140,9 +145,10 @@ plan    --from <4.x> --to <5.0> --namespace <ns> [--output plan.json] [--layout-
         [--rename old=new]... [--group-pattern generator=pattern]... [--group-locale tag] [--from-option k=v]... [--to-option k=v]...
 apply   --plan plan.json --confirm-stopped [--observe 2m] [--gap 0] [--source-skew 10s] [--no-seal-source]
         [--seal-gap 1099511627776] [--result apply-result.json] [--layout-config ..] [--target-config ..]
-        [--allow-unmigrated <4.x key>]... [options]
+        [--allow-unmigrated <4.x key>]... [--confirm-exclusive <4.x namespace>]... [options]
 verify  --plan plan.json --result apply-result.json [options]
 config  --input application.yaml --result apply-result.json --output application-5.yaml [--zone <zone>] [--allow-new <generator>]...
+        [--confirm-exclusive <4.x namespace>]...
 purge   --to <5.0> --namespace <ns> --before <period> (--confirm-stopped | --dry-run) [--to-option k=v]...
 ```
 
@@ -153,7 +159,9 @@ What keeps a plausible configuration from issuing 4.x ids again (pre-RC review):
 - **Namespaces of their own.** A 4.x definition with `namespace: other` keeps its keys as `other.{name}` (and a snowflake
   its machine id in `other`). With `--layout-config`, `plan` reads those namespaces too and maps `other.{name}` to
   `{ns}/{name}`, the generator 5.0 gives it; a key `shop.v2.order` of namespace `shop.v2` is not taken for a segment
-  `v2.order` of `shop`. Without `--layout-config` a dotted segment name is reported.
+  `v2.order` of `shop`. Without `--layout-config` a dotted segment name is reported. 5.0 counts such a segment for this
+  service alone, so `apply` and `config` refuse it without `--confirm-exclusive other`
+  ([below](#a-segment-counter-several-services-share)).
 - **A CosIdGenerator in a namespace of its own** (`cosid.generator.namespace` other than `cosid.namespace`, D37): 4.x
   shares its machine ids across services to keep their 80-bit ids apart; 5.0 keeps them in the named machine
   `cosid.machines.generator`. Migrate the shared namespace **once**, before any service: `plan --namespace <shared>
@@ -202,6 +210,57 @@ What keeps a plausible configuration from issuing 4.x ids again (pre-RC review):
 
 `apply` refuses when the 5.0 namespace has a live slot lease (5.0 runs) or other slot parameters, and, given
 `--layout-config`, checks M3 again with the real W.
+
+### A segment counter several services share
+
+In 4.x, services that write one table take their ids from one counter: the same segment name in the same namespace, set
+with `cosid.segment.provider.<name>.namespace` (or `cosid.segment.share.namespace`), whatever their own
+`cosid.namespace`. A 5.0 segment has no namespace of its own: its key is `{cosid.namespace}/{name}`. Migrated with each
+service, `shared.order` would become `svc-a/order` and `svc-b/order`, two counters that issue the same ids: grouped
+segments from the next period on, plain ones at once without the seal (which sets them `2^40` apart). No store tells who
+else takes ids from a counter, so the operator does:
+
+- `plan` warns about each namespace other than `cosid.namespace` that keeps segments of the service, with the 4.x keys and
+  where 5.0 would count them.
+- `apply` refuses, before the quiet period and before it writes anything, unless `--confirm-exclusive <4.x namespace>`
+  names each of them. It says that no other service takes ids from the segments this configuration keeps there. The one
+  exception is a service of the same `cosid.namespace` that `config` converts with this very `apply-result.json`: plan and
+  apply once, then run `config` for each of them. A plan for each can split the counter there too: the 4.x share is
+  `default` for one service and `segment-share` for one whose snowflake share is enabled. The definitions count, with or
+  without a key in the store. A namespace that keeps no segments of the service is refused, and so is a definition of
+  `--layout-config` that the plan does not have, confirmed or not: `apply` would not migrate it, so plan again.
+- `config` writes nothing unless the result records the confirmation or `config` gets the option too, as it needs with a
+  result before 5.1.2. The output says, per segment, that its counter is now `{cosid.namespace}/{name}` and rests on it.
+  Even then the result must have that very 4.x counter, not only a 5.0 key of its name, unless `--allow-new` names the
+  generator.
+- `verify` warns when the result lacks the record: check the 4.x configuration of every other service for the same segment
+  names in that namespace. Where one has them, both services can have issued the same ids since they moved to 5.0, unless
+  `config` converted both with this result.
+
+**When the counter is shared**, migrate its namespace once on its own, and take every id from that one 5.0 namespace:
+
+1. Stop every 4.x service that takes ids from it.
+2. Write a 4.x configuration of the shared namespace, `shared.yaml`: `cosid.namespace: shared`, `cosid.segment.distributor` as
+   the services have it, and every segment any of them keeps there (`namespace: shared` on them may stay), with
+   `cosid.segment.share.enabled: false` unless the share is one of them. If `shared` is the `cosid.namespace` of one of the
+   services, that is its own configuration with the missing definitions added. If machine ids are distributed in it too
+   (`cosid.generator.namespace`, a snowflake's), its slots follow the configuration of a service that does so: `plan` and
+   `apply` take that one as `--layout-config`, with `plan --slot-offset 0`, as above, and its segments go along. Add the
+   missing definitions there too, each with `namespace: shared`: `plan` reads the group keys of a segment with the
+   `group.pattern` of its definition, or of `--group-pattern`.
+3. Run `plan --namespace shared --layout-config shared.yaml`, `apply`, `verify` and `config --input shared.yaml`: `shared.order`
+   becomes `shared/order`, nothing is split and nothing is to be confirmed. The output is a 5.0 configuration with
+   `cosid.namespace: shared`.
+4. Take those definitions out of the 4.x configuration of each service and migrate what is left as usual. Take the share
+   out with `cosid.segment.share.enabled: false`: 4.x enables it by default, so deleting its block is not enough, and
+   `config` then asks for a generator `default`, which `--allow-new` must not name here. The seal has moved the 4.x counter
+   up by `2^40`, which no other migration reads now; a configuration that still has the definitions is still refused.
+5. In 5.0, take the ids from the generators of step 3 on `cosid.namespace: shared`. Any number of runtimes may run on it, they
+   count together: applications whose `cosid.namespace` is `shared`; or, in a service with generators of its own, a second
+   `CosIdRuntime` that its code starts (kept out of the Spring beans, which expect one); or one application that issues for
+   the others, such as [cosid-server](../server/README.md) with `cosid.server.ids.enabled=true`.
+
+`OwnSegmentNamespaceTest` runs both ways on H2.
 
 ## Tests
 

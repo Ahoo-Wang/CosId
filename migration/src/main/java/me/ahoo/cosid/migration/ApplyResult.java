@@ -46,12 +46,16 @@ import java.util.Map;
  * @param machineNamespaces  every namespace of its own of the service's time-based generators as apply found it
  *                           prepared, by machine name, for {@code config} ({@code cosid.machines.<machine>}); null in
  *                           results of 5.0.0-rc.1
+ * @param confirmedExclusive the 4.x namespaces of their own whose segments the operator confirmed no service takes ids
+ *                           from but those {@code config} converts with this result ({@code --confirm-exclusive}); null in
+ *                           results before 5.1.2, whose apply did not ask
  */
 public record ApplyResult(String format, String planSha256, String namespace, StoreLocation source, StoreLocation target, StoreLocation machineTarget,
                           Map<String, String> renames, List<String> allowedUnmigrated, long appliedAt,
                           long sourceMaxTimestamp, long sourceSkewMillis, long w, String notBefore, long gap, boolean sealed, long sealGap,
                           long observedMillis, Plan.Slots slots, List<SegmentResult> segments, List<String> warnings, Plan.Shared shared,
-                          Plan.GeneratorNamespace generatorNamespace, Map<String, Plan.GeneratorNamespace> machineNamespaces) {
+                          Plan.GeneratorNamespace generatorNamespace, Map<String, Plan.GeneratorNamespace> machineNamespaces,
+                          List<String> confirmedExclusive) {
     public static final String FORMAT = "cosid-migration-result/1";
 
     /**

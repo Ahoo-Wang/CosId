@@ -33,9 +33,9 @@
 
 ```bash
 java -jar cosid-migration.jar plan   --from <4.x 存储> --to <5.0 存储> --namespace app [--layout-config old-application.yaml] [--machine-from <4.x 机器号存储>] [--machine-to <5.0 槽位存储>]
-java -jar cosid-migration.jar apply  --plan plan.json --confirm-stopped [--observe 2m] [--gap 0] [--source-skew 10s] [--no-seal-source] [--allow-unmigrated <4.x key>]...
+java -jar cosid-migration.jar apply  --plan plan.json --confirm-stopped [--observe 2m] [--gap 0] [--source-skew 10s] [--no-seal-source] [--allow-unmigrated <4.x key>]... [--confirm-exclusive <4.x 命名空间>]...
 java -jar cosid-migration.jar verify --plan plan.json --result apply-result.json
-java -jar cosid-migration.jar config --input application.yaml --result apply-result.json --output application-5.yaml [--allow-new <generator>]...
+java -jar cosid-migration.jar config --input application.yaml --result apply-result.json --output application-5.yaml [--allow-new <generator>]... [--confirm-exclusive <4.x 命名空间>]...
 java -jar cosid-migration.jar purge  --to <5.0 存储> --namespace app --before <period>    # 运维命令:物理清理已封存的周期 key;必须先停止所有 5.0 实例(--confirm-stopped)
 ```
 
@@ -45,12 +45,15 @@ java -jar cosid-migration.jar purge  --to <5.0 存储> --namespace app --before 
 - `apply`:幂等。在目标存储中只把 `next` 与 `next_floor` 往大的方向推进(取 `max(当前值, 计划值)`),重复执行不会出错。
   **"迁移时刻"指 `apply` 写入时目标存储的时钟 `T_apply`**,记录在 `apply-result.json` 中。
   有无法映射的 4.x key(5.0 读不懂的分组格式、名字含 `/`)时 `apply` 中止,除非每个 key 都用 `--allow-unmigrated <ns>.<name>` 显式放行。
+  号段定义有独立命名空间时,`apply` 在静止观察与任何写入之前中止,除非用 `--confirm-exclusive <4.x 命名空间>` 逐个确认(§4.1);确认记录在 `apply-result.json` 的 `confirmedExclusive`。
 - `verify`:重新读取两端,确认 M1–M3 成立,并且源在封存之后没有继续增长;还报告 4.x 中存在而结果中没有的 key(例如 `apply` 之后遗漏实例新建的 key)。
+  结果缺少独立号段命名空间的确认记录(5.1.2 之前的 `apply` 不询问)时打印 WARNING,不算失败:5.0 运行后 `apply` 不能重做。
 - `config`:把 4.x 的 `cosid.*` 配置尽量转换为 5.0 的配置模型,无法转换的项写进报告;StaticSlot 的 `not-before` 取自 `apply-result.json`。
   每个号段与周期号段生成器都必须接上 `apply-result.json` 中的某个 key,否则拒绝(名字对不上的生成器会从头发号,重复 4.x 的号);4.x 从未发过号的生成器用 `--allow-new <generator>` 放行。
+  独立命名空间的号段没有得到确认(结果中的记录,或 `config` 自己的 `--confirm-exclusive`)时不写任何输出;得到确认时,报告写明计数器现在是 `{namespace}/{name}`,并且以该确认为前提。
 - 源与目标可以是不同的存储类型,例如从 Redis 迁移到 JDBC。
-- Redis(源或目标):每次写入(4.x 封存、5.0 raise、prepare)之后,若写入的节点有已连接的副本,工具执行 `WAIT 1`;5s 内没有副本确认就报错停止,
-  因为此时 failover 会丢掉这次写入。与运行时的 `wait=auto` 一致(GA 审查 R1-mig-02);确认复制正常后重跑该步骤即可(`apply` 幂等)。
+- Redis(源或目标):每次写入(4.x 封存、5.0 raise、prepare)之后,若写入的节点有已连接的副本,工具执行 `WAIT 1`;5s 内没有副本确认、或写入与 `WAIT` 期间连接断开就报错停止,
+  因为此时 failover 可能丢掉这次写入(重连后重放的 `WAIT` 不覆盖它,06 §2.2)。与运行时的 `wait=auto` 一致(GA 审查 R1-mig-02);确认复制正常后重跑该步骤即可(`apply` 幂等)。
 
 ## 4. 4.x 数据映射
 
@@ -69,6 +72,19 @@ java -jar cosid-migration.jar purge  --to <5.0 存储> --namespace app --before 
   4.x 的周期 key 取决于服务器默认时区与时钟,5.0 改用显式时区后,仍可能落入工具认为"已过去"的周期。
   工具会校验 `groupKey` 格式与 5.0 的 `Period` 预设(`yyyy`、`yyyyMM`、`yyyyMMdd`)一致,不一致时要求操作者提供映射。
   存储 key 总是重排为预设格式;`config` 则把 4.x 的 `group.pattern` 写成 `period.pattern`(D51),文本 ID 保持 4.x 的期号写法。
+- **独立命名空间的号段**:4.x 的 `cosid.segment.provider.<name>.namespace`(或 `cosid.segment.share.namespace`)不同于 `cosid.namespace` 时,计数器在
+  `{该命名空间}.{name}`,常见用法是让写同一张表的多个服务共用它。5.0 的号段没有自己的命名空间,key 只能是 `{cosid.namespace}/{name}`,
+  所以随各服务分别迁移会把一个计数器拆成每个服务一个,发出相同的号(分组号段从下一个周期起;未封存时普通号段立即)。与 snowflake 不同(§4.2 的命名 machine),号段没有可以承接的目标。
+  - 存储里看不出还有谁在取号,因此默认拒绝:`plan` 警告,`apply` 与 `config` 拒绝,直到操作者用 `--confirm-exclusive <4.x 命名空间>` 声明:没有其他服务从本配置放在该命名空间的号段取号。
+    唯一的例外是 `cosid.namespace` 相同、并且由 `config` 用同一份 `apply-result.json` 转换的服务:只 `plan`/`apply` 一次,再为每个服务各执行一次 `config`。
+    各自计划仍可能拆分计数器:share 在一个服务里是 `default`,在同时启用 snowflake share 的服务里是 `segment-share`。
+    以定义为准,不看存储里是否已有 key;不含本服务号段的命名空间(例如拼错)同样拒绝。
+    确认不能代替迁移:`--layout-config` 中有而计划中没有的定义,`apply` 拒绝并要求重新 `plan`(否则既不迁移也不封存);
+    `config` 要求结果中有该 4.x 计数器本身,而不是同名的另一个,除非用 `--allow-new` 放行。
+  - **确实共用时,该命名空间单独迁移一次**:停止所有从它取号的服务;写一份 `cosid.namespace` 就是该命名空间、只含这些号段定义的 4.x 配置,走完 `plan`/`apply`/`verify`/`config`(`shared.order` → `shared/order`,没有拆分,无需确认);
+    该命名空间同时分配机器号时(§4.2),`plan`/`apply` 改用某个服务的配置加 `--slot-offset 0`,其中 `namespace` 为该命名空间的号段定义提供分组 pattern,缺少的定义要补上。
+    再从各服务的 4.x 配置中去掉这些定义,照常迁移其余部分;share 要用 `cosid.segment.share.enabled: false` 关闭(4.x 默认启用,只删掉配置块不够)。封存已把 4.x 计数器推高 `2^40`,但其他迁移不再读它。
+    5.0 一律从 `cosid.namespace` 为该命名空间的运行时取号,多个运行时共用同一计数器:应用自身的 `cosid.namespace` 就是它;或者服务在代码中另外启动一个 `CosIdRuntime`;或者由一个应用统一发号(例如开启 `/ids` 的 cosid-server,08)。
 
 ### 4.2 机器号与时间型 ID(M2)
 

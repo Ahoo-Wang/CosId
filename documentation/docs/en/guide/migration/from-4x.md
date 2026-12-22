@@ -104,8 +104,9 @@ java -jar cosid-migration.jar apply --plan plan.json --confirm-stopped --layout-
    `next_floor = W`. The target only ever rises (`max(current, planned)`).
 
 On Redis, each of these writes (the seal, the raise, the slot preparation) waits for a replica when the written node
-has one: `WAIT 1`, and `apply` stops with an error if no replica acknowledges within 5 s, since a failover would lose
-the write. Check the replication and run `apply` again.
+has one: `WAIT 1`, and `apply` stops with an error if no replica acknowledges within 5 s or the connection is lost
+meanwhile, since a failover could lose the write. Check Redis and its replication and run `apply` again. It seals a segment
+again whose seal failed this way, which can move its first 5.0 id up by one more seal gap.
 
 Options of `apply` beyond the defaults:
 
@@ -113,6 +114,9 @@ Options of `apply` beyond the defaults:
   cannot read, a name with `/`); name each one you accept to leave behind. Its 4.x value is not carried over, so no 5.0
   generator may issue into the same ids.
 - `--gap <n>` (0): start every 5.0 key `n` above `lastMaxId + 1`, a margin you choose on top of the seal.
+- `--confirm-exclusive <4.x namespace>`: `apply` refuses segments that have a `namespace` other than `cosid.namespace` until
+  you say that no other service takes ids from them. Read
+  [A segment counter several services share](#a-segment-counter-several-services-share) first.
 - `--target-config`, `--layout-config`: as in `plan`, again for the checks. The machine stores of `--machine-from` /
   `--machine-to` come from the plan; `--machine-from-option` / `--machine-to-option` give their options (passwords) again.
 
@@ -127,7 +131,9 @@ java -jar cosid-migration.jar verify --plan plan.json --result apply-result.json
 ```
 
 It reads both stores again and checks M1–M3, and that no 4.x segment or machine record moved after the seal. Exit code
-`1` means a problem. The check stays valid after 5.0 has started.
+`1` means a problem. The check stays valid after 5.0 has started. A `WARNING` about segments of a namespace of their own
+means that the result, from a tool before 5.1.2, does not record that no other service takes ids from them:
+[check it](#a-segment-counter-several-services-share).
 
 ### 5. Convert the configuration
 
@@ -159,6 +165,8 @@ a `remote` store (`baseUrl`, `token`, `connectTimeout`, `requestTimeout`).
   (`TO-261124-1`). A pattern that does not tell exactly the period's date (`yyMM` for days) cannot: the report says so,
   and those ids carry the preset.
 - **A snowflake in a namespace of its own** gets a named machine ([below](#a-shared-cosidgenerator-namespace)).
+- **A segment in a namespace of its own** converts only when the result records that no other service takes ids from it, or
+  with `--confirm-exclusive <4.x namespace>` ([below](#a-segment-counter-several-services-share)).
 
 The CosIdGenerator keys map as follows (`config` writes them):
 
@@ -203,7 +211,8 @@ Only when **every** generator of the namespace is one of:
 
 - **a time-based generator with an unchanged layout**: Snowflake or CosIdGenerator whose epoch, time unit and field
   widths are those of 4.x, that is the 4.x defaults (the 5.0 presets keep them).
-- **a plain (non-periodic) segment**, share included (the `default` generator in 5.0).
+- **a plain (non-periodic) segment**, share included (the `default` generator in 5.0). A 4.x segment with a `namespace`
+  other than `cosid.namespace` only when [no other service shares it](#a-segment-counter-several-services-share).
 
 **Use the tool** for:
 
@@ -342,6 +351,44 @@ Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by s
   `--slot-offset`). Each service's `apply` then refuses until it is done, and `config` writes the machine with the
   migrated slot parameters. (`config` of 5.0.0-rc.1 dropped such a namespace, and services that shared it issued the
   same ids.)
+
+## A segment counter several services share
+
+In 4.x, services that write one table take their ids from one counter: the same segment name in the same namespace, set
+with `cosid.segment.provider.<name>.namespace` (or `cosid.segment.share.namespace`), whatever their own
+`cosid.namespace`. A 5.0 segment has no namespace of its own: its key is `{cosid.namespace}/{name}`. Migrated with each
+service, `shared.order` would become `svc-a/order` and `svc-b/order`, two counters that issue the same ids: grouped
+segments from the next period on, plain ones at once without the seal (which sets them 2^40 apart). The stores do not
+tell who takes ids from a counter, so `plan` warns, and `apply` and `config` refuse such segments until you decide:
+
+- **No other service takes ids from it.** Pass `--confirm-exclusive <4.x namespace>` to `apply`, once per namespace: it says
+  that no other service takes ids from the segments this configuration keeps there. `config` finds it in the result; with a
+  result from a tool before 5.1.2, pass it to `config` too. The one exception is a service of the same `cosid.namespace`
+  that you convert with the same `apply-result.json`: plan and apply once, then run `config` for each service. A plan for
+  each can split the counter: the 4.x share is `default` for one service and `segment-share` for one whose snowflake share
+  is enabled. Give `plan` and `apply` the `--layout-config` that has these definitions: `apply` refuses a counter that the
+  plan did not read, confirmed or not, and `config` one that the result does not have, unless `--allow-new` names its
+  generator.
+- **Others do.** Migrate the namespace once on its own, and take every id from that one 5.0 namespace:
+  1. Stop every 4.x service that takes ids from it.
+  2. Write a 4.x configuration of the shared namespace: `cosid.namespace: shared`, the `cosid.segment.distributor` of the
+     services, and every segment any of them keeps there, with `cosid.segment.share.enabled: false` unless the share is one of
+     them. If `shared` is the `cosid.namespace` of one of the services, that is its own configuration with the missing
+     definitions added.
+  3. Run `plan --namespace shared --layout-config shared.yaml`, `apply`, `verify` and `config --input shared.yaml`:
+     `shared.order` becomes `shared/order`, and nothing is to be confirmed. The output is a 5.0 configuration with
+     `cosid.namespace: shared`.
+  4. Take those definitions out of the 4.x configuration of each service, and migrate what is left as usual. Take the share
+     out with `cosid.segment.share.enabled: false`: 4.x enables it by default, so deleting its block is not enough, and
+     `config` then asks for a generator `default`, which `--allow-new` must not name here.
+  5. In 5.0, take the ids from the generators of step 3 on `cosid.namespace: shared`; any number of runtimes on it count
+     together. These are applications whose `cosid.namespace` is `shared`; or, in a service with generators of its own, a
+     second `CosIdRuntime` that its code starts (kept out of the Spring beans, which expect one); or one application that
+     issues for the others, such as [cosid-server](../server.md#issuing-ids-from-the-server).
+
+If `verify` warns after 5.0 already runs, look for the same segment names in that namespace in the 4.x configuration of
+every other service. Where one has them, both services can have issued the same ids since they moved to 5.0, unless both
+were converted with this result. The tools of 5.0.0 to 5.1.1 split such a counter without a word.
 
 ## Ids in static code
 

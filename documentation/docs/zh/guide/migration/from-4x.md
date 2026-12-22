@@ -92,13 +92,16 @@ java -jar cosid-migration.jar apply --plan plan.json --confirm-stopped --layout-
    （`max(current, planned)`）。
 
 在 Redis 上，这几步写入（封存、提升、准备槽位）之后，如果写入的节点有副本，就执行 `WAIT 1` 等待副本确认；
-5 秒内没有副本确认时 `apply` 报错停止，因为此时发生 failover 会丢掉这次写入。确认复制正常后再运行一次 `apply` 即可。
+5 秒内没有副本确认，或期间连接断开时，`apply` 报错停止，因为此时发生 failover 可能丢掉这次写入。确认 Redis 及其复制正常后再运行一次 `apply` 即可；
+封存因此失败的号段会再封存一次，它的第一个 5.0 ID 可能再上移一个封存间隔。
 
 `apply` 的其他选项：
 
 - `--allow-unmigrated <ns>.<name>`：计划中有 `NOT MIGRATED` 的 key（5.0 读不了的分组模式、含 `/` 的名字）时 `apply` 会中止；
   逐个列出你接受不迁移的 key。它在 4.x 中的值不会带过来，所以不能让任何 5.0 生成器发出同一批 ID。
 - `--gap <n>`（0）：每个 5.0 key 从 `lastMaxId + 1` 再加 `n` 开始，是在封存之外自己选的余量。
+- `--confirm-exclusive <4.x 命名空间>`：号段的 `namespace` 与 `cosid.namespace` 不同时，`apply` 会拒绝执行，直到你声明没有其他服务从这些号段取号。
+  请先阅读[多个服务共用的号段计数器](#多个服务共用的号段计数器)。
 - `--target-config`、`--layout-config`：同 `plan`，用于再次检查。`--machine-from` / `--machine-to` 指定的机器号存储从计划中读取，
   `--machine-from-option` / `--machine-to-option` 用于再次提供它们的选项（如密码）。
 
@@ -112,7 +115,8 @@ java -jar cosid-migration.jar verify --plan plan.json --result apply-result.json
 ```
 
 它再次读取两边的存储，检查 M1–M3，以及封存后没有任何 4.x 号段或机器号记录发生变化。退出码 `1` 表示存在问题。
-5.0 启动后该检查依然有效。
+5.0 启动后该检查依然有效。若出现关于独立命名空间号段的 `WARNING`，说明结果文件来自 5.1.2 之前的工具，没有记录“没有其他服务从中取号”：
+[请核对](#多个服务共用的号段计数器)。
 
 ### 5. 转换配置
 
@@ -137,6 +141,7 @@ java -jar cosid-migration.jar config --input application.yaml --result apply-res
 - **分组 pattern。** `plan` 把 4.x 的分组 key 重新格式化为 5.0 预设（`yyMMdd` 的 key 变为 `yyyyMMdd`）；`config` 则把 4.x 的 `group.pattern`
   写成 `period` 项的 `pattern`，分组文本 ID 保持 4.x 的形式（`TO-261124-1`）。不能恰好表达周期日期的 pattern（按日分组却写 `yyMM`）做不到这一点：报告会写明，这些 ID 改为预设格式。
 - **独立命名空间的 snowflake** 会得到一个命名 machine（[见下文](#共享的-cosidgenerator-命名空间)）。
+- **独立命名空间的号段**只有在结果文件记录了没有其他服务从中取号，或给出 `--confirm-exclusive <4.x 命名空间>` 时才会转换（[见下文](#多个服务共用的号段计数器)）。
 
 CosIdGenerator 的键按下表对应（`config` 会写出）：
 
@@ -179,7 +184,7 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
 
 - **时间型生成器，布局不变**：Snowflake 或 CosIdGenerator，epoch、时间单位和各段位宽都与 4.x 相同，也就是 4.x 的默认值
   （5.0 预设沿用了它们）。
-- **普通（非周期）号段**，包括 share（5.0 的 `default` 生成器）。
+- **普通（非周期）号段**，包括 share（5.0 的 `default` 生成器）。`namespace` 与 `cosid.namespace` 不同的 4.x 号段，只有在[没有其他服务共用](#多个服务共用的号段计数器)时才可以。
 
 以下情况**必须用工具**：
 
@@ -297,6 +302,34 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
   再 `apply`。槽位位数默认等于 snowflake 的 `machine-bit`，没有留出偏移的空间，因此是一次性切换，使用它的 4.x 实例都必须停止
   （`--slot-bits` 取小一些才能用 `--slot-offset`）。在这一步完成之前，各服务的 `apply` 会拒绝执行；`config` 按迁移后的槽位参数写出该 machine。
   （5.0.0-rc.1 的 `config` 会丢掉这个命名空间，共享它的服务会发出相同的号。）
+
+## 多个服务共用的号段计数器
+
+在 4.x 中，写同一张表的多个服务从同一个计数器取号：号段名相同，命名空间也相同，后者由 `cosid.segment.provider.<name>.namespace`
+（或 `cosid.segment.share.namespace`）指定，与各服务自己的 `cosid.namespace` 无关。5.0 的号段没有自己的命名空间，key 就是 `{cosid.namespace}/{name}`。
+如果随各服务分别迁移，`shared.order` 会变成 `svc-a/order` 与 `svc-b/order` 两个计数器，发出相同的号：分组号段从下一个周期起，普通号段在未封存时立即重号
+（封存只是让它们相距 2^40）。存储里看不出谁在从计数器取号，所以 `plan` 会警告，`apply` 与 `config` 会拒绝这类号段，直到你作出决定：
+
+- **没有其他服务从中取号。** 给 `apply` 加上 `--confirm-exclusive <4.x 命名空间>`，每个命名空间一次：它声明没有其他服务
+  从本配置放在该命名空间的号段取号。`config` 会从结果文件读到它；如果结果文件来自 5.1.2 之前的工具，也要给 `config` 加上。
+  唯一的例外是 `cosid.namespace` 相同、并且用同一份 `apply-result.json` 转换的服务：只执行一次 `plan` 与 `apply`，再为每个服务各执行一次 `config`。
+  各自计划可能拆分计数器：4.x 的 share 在一个服务里是 `default`，在同时启用 snowflake share 的服务里是 `segment-share`。
+  `plan` 与 `apply` 都要带上含有这些定义的 `--layout-config`：计划没有读到的计数器，无论是否确认，`apply` 都会拒绝；结果中没有的计数器，
+  `config` 也会拒绝，除非用 `--allow-new` 放行它的生成器。
+- **还有其他服务从中取号。** 把该命名空间单独迁移一次，此后所有号都从这一个 5.0 命名空间取：
+  1. 停止所有从中取号的 4.x 服务。
+  2. 为共用的命名空间写一份 4.x 配置：`cosid.namespace: shared`、各服务的 `cosid.segment.distributor`，以及任一服务放在该命名空间的全部号段；
+     如果其中没有 share，则设置 `cosid.segment.share.enabled: false`。如果 `shared` 正是其中某个服务的 `cosid.namespace`，那就是在它自己的配置中补上缺少的定义。
+  3. 执行 `plan --namespace shared --layout-config shared.yaml`、`apply`、`verify` 与 `config --input shared.yaml`：`shared.order` 变为
+     `shared/order`，无需任何确认。输出是一份 `cosid.namespace: shared` 的 5.0 配置。
+  4. 从各服务的 4.x 配置中去掉这些定义，其余部分照常迁移。share 要用 `cosid.segment.share.enabled: false` 去掉：4.x 默认启用它，只删除配置块不够，
+     `config` 会要求一个 `default` 生成器，此时不能用 `--allow-new` 放行它。
+  5. 在 5.0 中，从第 3 步的生成器取号，它们都在 `cosid.namespace: shared` 上；多个运行时可以同时使用它，共用同一计数器。可以是 `cosid.namespace` 为
+     `shared` 的应用；可以是自己另有生成器的服务，在代码中再启动一个 `CosIdRuntime`（不要注册为 Spring Bean，自动装配只允许一个）；也可以由一个应用统一发号，
+     例如 [cosid-server](../server.md#由服务端发号)。
+
+如果 5.0 已经运行才看到 `verify` 的警告，请在其他每个服务的 4.x 配置中查找该命名空间里的同名号段。只要有一个服务有，
+两个服务自迁移到 5.0 起就可能已经发出相同的号，除非两者都是用这份结果转换的。5.0.0 至 5.1.1 的工具会不加提示地拆分这样的计数器。
 
 ## 静态代码中取号
 

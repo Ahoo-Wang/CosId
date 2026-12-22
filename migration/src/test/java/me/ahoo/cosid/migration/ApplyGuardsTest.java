@@ -98,7 +98,7 @@ class ApplyGuardsTest extends MigrationScenarioTest {
     private Migration.ApplyOptions allowing(String... keys) {
         Migration.ApplyOptions base = apply(Duration.ZERO, false);
         return new Migration.ApplyOptions(base.plan(), true, Duration.ZERO, 0, Duration.ZERO, false, Migration.DEFAULT_SEAL_GAP, base.result(), Map.of(),
-            Map.of(), base.layoutConfig(), null, Set.of(keys), Map.of(), Map.of());
+            Map.of(), base.layoutConfig(), null, Set.of(keys), Map.of(), Map.of(), Set.of());
     }
 
     private Path layout(String yaml) throws IOException {
@@ -115,6 +115,11 @@ class ApplyGuardsTest extends MigrationScenarioTest {
     private Migration.ApplyOptions apply(Path layout) {
         return new Migration.ApplyOptions(dir.resolve("plan.json"), true, Duration.ZERO, 0, Duration.ZERO, true, Migration.DEFAULT_SEAL_GAP,
             dir.resolve("apply-result.json"), Map.of(), Map.of(), layout, null);
+    }
+
+    private Migration.ApplyOptions confirming(Path layout, String... namespaces) {
+        return new Migration.ApplyOptions(dir.resolve("plan.json"), true, Duration.ZERO, 0, Duration.ZERO, true, Migration.DEFAULT_SEAL_GAP,
+            dir.resolve("apply-result.json"), Map.of(), Map.of(), layout, null, Set.of(), Map.of(), Map.of(), Set.of(namespaces));
     }
 
     @Test
@@ -137,7 +142,14 @@ class ApplyGuardsTest extends MigrationScenarioTest {
         assertThat(plan.extraNamespaces(), is(Map.of(own, List.of("legacy"))));
         assertThat(plan.segments().stream().map(s -> s.sourceNamespace() + "." + s.sourceName() + " -> " + s.targetKey()).toList(),
             is(List.of(namespace + ".order -> " + namespace + "/order", own + ".legacy -> " + namespace + "/legacy")));
-        ApplyResult result = migration().apply(apply(layout));
+        // 5.0 counts it for this service alone: refused, nothing written or sealed, until the operator says no other service
+        // takes ids from it.
+        MigrationAbortedException refused = assertThrows(MigrationAbortedException.class, () -> migration().apply(apply(layout)));
+        assertThat(refused.getMessage(), containsString(own + ".legacy -> " + namespace + "/legacy"));
+        assertThat(refused.getMessage(), containsString("--confirm-exclusive " + own));
+        assertThat(plan(layout, null, null, Map.of()).segments(), is(plan.segments()));
+        ApplyResult result = migration().apply(confirming(layout, own));
+        assertThat(result.confirmedExclusive(), is(List.of(own)));
         try (TargetAdmin admin = Targets.open(target.location())) {
             assertThat(admin.range(namespace + "/legacy").orElseThrow().next(), is(legacy + 1));
             assertThat(admin.range(namespace + "/order").orElseThrow().next(), is(order + 1));

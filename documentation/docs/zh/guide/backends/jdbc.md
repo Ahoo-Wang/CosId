@@ -44,6 +44,22 @@ cosid:
 
 存储绝不关闭传入的 `DataSource`。代码中：`JdbcStore.of(dataSource, timeout)`。
 
+存储自行提交自己的写入，连接池为 `autoCommit=false`（`spring.datasource.hikari.auto-commit=false`）时也是如此：
+每次操作前把连接切换为自动提交，操作后再切换回来。自动提交的连接池不需要这种切换。
+
+::: warning 使用不参与业务事务的 DataSource
+已经发出的 ID 无法回滚。
+
+- Spring 的 `TransactionAwareDataSourceProxy`：starter 会把这种 bean 的目标数据源交给存储。在代码中直接传入，或它位于另一个声明自己包装了它
+  （`DataSource.isWrapperFor`）的数据源之后时，创建存储即以 `IllegalArgumentException` 拒绝。
+- 不支持 JTA `DataSource`：它的连接会加入调用方的事务。连接表明自动提交已关闭时，该操作以 `JdbcStoreException` 失败，不发出任何 ID。
+  但并非所有连接都会表明：此时调用方回滚会收回已经发出的 ID，这些 ID 会被再次发出。
+- 其他会交出调用方已开启事务所用连接的 `DataSource` 也不能使用，例如与事务管理器共用的 Spring `SingleConnectionDataSource`：
+  切换为自动提交会提交调用方的事务。
+
+请改为向存储提供普通的 `DataSource`（`cosid.stores.<name>.client`）。
+:::
+
 ## 表结构
 
 脚本在 jar 中，位于 `me/ahoo/cosid/store/jdbc/schema-{mysql,mariadb,postgresql,sqlserver,h2}.sql`，按默认表名编写：

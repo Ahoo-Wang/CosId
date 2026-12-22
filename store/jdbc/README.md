@@ -38,6 +38,31 @@ in time (`SQLTransientConnectionException`, SQL state class `08`), and an acquir
 compare-and-set loop is still losing races when the timeout has passed. In code:
 `JdbcStore.of(dataSource, timeout)`, or `new JdbcStore(dataSource, dialect, tables, timeout[, fetchPlan])`.
 
+## Auto-commit and transactions
+
+The store commits its own writes, in whatever mode the pool hands its connections out. On a pool of `autoCommit=false`
+(`spring.datasource.hikari.auto-commit=false`) it switches the connection to auto-commit for each operation and back
+afterwards; a driver that sends the switch to the server needs a round trip for each. An auto-commit pool needs no such
+switch; only a reserve in a transaction of the store's own (`fetchPlan=transaction`, and always on H2) turns auto-commit
+off and on again there.
+
+An id that was handed out cannot be rolled back, so the `DataSource` must not join transactions of the caller:
+
+- Spring's `TransactionAwareDataSourceProxy`, itself or behind a wrapper that tells it wraps one
+  (`DataSource.isWrapperFor`), is refused with an `IllegalArgumentException` when the store is created. The Spring Boot
+  starter gives the store the target of such a bean instead; behind another wrapper it is refused there too.
+- A JTA `DataSource` is not supported: its connection joins the transaction of the caller. An operation fails with a
+  `JdbcStoreException`, and hands out nothing, when the connection refuses or ignores the switch to auto-commit, or when
+  auto-commit, on before the first statement, is off after the last. A connection that joins the transaction and goes on
+  reporting auto-commit is not recognised: a rollback of the caller then takes back ids already issued, and they are
+  issued again. Give the store a plain `DataSource`.
+- Any other `DataSource` that hands out the connection of a transaction the caller has open, such as Spring's
+  `SingleConnectionDataSource` shared with a transaction manager, must not be used: the store takes it for a pool of
+  `autoCommit=false`, and its switch to auto-commit commits the caller's transaction.
+
+A `LazyConnectionDataSourceProxy` may be used. If it declares `defaultAutoCommit=true` over a pool of `autoCommit=false`,
+an operation that would lose its writes fails with a `JdbcStoreException`.
+
 ## Schema
 
 `src/main/resources/me/ahoo/cosid/store/jdbc/schema-{mysql,mariadb,postgresql,sqlserver,h2}.sql`, runnable as they

@@ -29,6 +29,12 @@ import javax.sql.DataSource;
  * The JDBC store (06-stores.md §2.1): ranges and slot leases over a {@link DataSource}, which should be pooled. Every
  * statement carries the store timeout as its {@code queryTimeout}. Closing the store does not close the data source.
  *
+ * <p>The store commits its own writes, also on a pool of {@code autoCommit=false}: it switches the connection to
+ * auto-commit for each operation and back. The data source must therefore not join transactions of the caller: Spring's
+ * {@code TransactionAwareDataSourceProxy} is refused, and an operation whose connection does not take auto-commit, or
+ * loses it with a statement, fails with a {@link JdbcStoreException}. A JTA data source is not supported all the same: a
+ * connection that goes on reporting auto-commit in a transaction it joined is not recognised, and ids can be issued twice.
+ *
  * <p>The tables are those of the dialect's {@code schema-*.sql}; {@link #initSchema()} creates them when missing, and
  * adds {@code cosid_namespace.slot_offset} to a table of 5.0.0-alpha.1. Without it, such a table still serves
  * namespaces of slot offset 0.
@@ -47,6 +53,7 @@ public final class JdbcStore implements Store {
      * @param dialect    the dialect of its database
      * @param tables     the table names
      * @param timeout    the timeout of each statement, rounded up to seconds; positive
+     * @throws IllegalArgumentException if the data source is or wraps a {@code TransactionAwareDataSourceProxy}
      */
     public JdbcStore(DataSource dataSource, JdbcDialect dialect, JdbcTables tables, Duration timeout) {
         this(dataSource, dialect, tables, timeout, FetchPlan.STATEMENT);
@@ -60,6 +67,7 @@ public final class JdbcStore implements Store {
      * @param tables     the table names
      * @param timeout    the timeout of each statement, rounded up to seconds; positive
      * @param fetchPlan  how a reserve reads the value it wrote ({@code options.fetchPlan}, R1-jdbc-06)
+     * @throws IllegalArgumentException if the data source is or wraps a {@code TransactionAwareDataSourceProxy}
      */
     public JdbcStore(DataSource dataSource, JdbcDialect dialect, JdbcTables tables, Duration timeout, FetchPlan fetchPlan) {
         Objects.requireNonNull(dataSource, "dataSource");
@@ -79,7 +87,8 @@ public final class JdbcStore implements Store {
      * @param timeout    the timeout of each statement; positive
      * @return the store
      * @throws JdbcStoreException       if the database cannot be reached
-     * @throws IllegalArgumentException if no dialect supports the database
+     * @throws IllegalArgumentException if no dialect supports the database, or the data source is or wraps a
+     *                                  {@code TransactionAwareDataSourceProxy}
      */
     public static JdbcStore of(DataSource dataSource, Duration timeout) {
         return new JdbcStore(dataSource, detect(dataSource, JdbcDialects.classLoader()), JdbcTables.DEFAULT, timeout);

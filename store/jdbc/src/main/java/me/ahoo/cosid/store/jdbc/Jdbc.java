@@ -38,6 +38,8 @@ import javax.sql.DataSource;
 final class Jdbc {
     /** How often a statement the database chose as a deadlock victim runs again. */
     static final int RETRIES = 5;
+    /** Spring's data source that hands out the connection of the caller's transaction, by name: the store knows no Spring. */
+    private static final String TRANSACTION_AWARE = "org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy";
     final DataSource dataSource;
     final JdbcDialect dialect;
     final JdbcTables tables;
@@ -50,12 +52,41 @@ final class Jdbc {
     }
 
     Jdbc(DataSource dataSource, JdbcDialect dialect, JdbcTables tables, Duration timeout, FetchPlan fetchPlan) {
-        this.dataSource = dataSource;
+        this.dataSource = requireNotTransactionAware(dataSource);
         this.dialect = dialect;
         this.tables = tables;
         this.timeout = timeout;
         this.fetchPlan = fetchPlan;
         this.queryTimeoutSeconds = queryTimeoutSeconds(timeout);
+    }
+
+    /**
+     * Refuses Spring's {@code TransactionAwareDataSourceProxy}, itself or behind a wrapper that says so: in a transaction
+     * of the caller its connection is the caller's. Switching that to auto-commit would commit the caller's transaction
+     * half way, and leaving it alone would let the caller's rollback take back ids already issued.
+     */
+    private static DataSource requireNotTransactionAware(DataSource dataSource) {
+        if (isTransactionAware(dataSource)) {
+            throw new IllegalArgumentException("The DataSource " + dataSource.getClass().getName() + " is or wraps a " + TRANSACTION_AWARE
+                + ", which joins the caller's transaction, while the store commits its own writes: give it the target DataSource instead");
+        }
+        return dataSource;
+    }
+
+    private static boolean isTransactionAware(DataSource dataSource) {
+        for (Class<?> type = dataSource.getClass(); type != null; type = type.getSuperclass()) {
+            if (TRANSACTION_AWARE.equals(type.getName())) {
+                return true;
+            }
+        }
+        try {
+            Class<?> type = Class.forName(TRANSACTION_AWARE, false, dataSource.getClass().getClassLoader());
+            return dataSource.isWrapperFor(type) && type.isInstance(dataSource.unwrap(type));
+        } catch (ClassNotFoundException | SQLException | RuntimeException | Error e) {
+            // No Spring JDBC around, or a data source that cannot tell what it wraps: one before JDBC 4 has no such method, and
+            // a stub may throw any Error (Kotlin's TODO()).
+            return false;
+        }
     }
 
     /**
@@ -75,8 +106,8 @@ final class Jdbc {
     }
 
     /**
-     * Runs {@code work} on a borrowed connection. The operation, {@code verb subject[/slot]}, names it in errors only, so
-     * it is built only when one occurs (R1-jdbc-03).
+     * Runs {@code work} on a borrowed connection in auto-commit mode. The operation, {@code verb subject[/slot]}, names it
+     * in errors only, so it is built only when one occurs (R1-jdbc-03).
      *
      * @param subject the key or namespace, or null
      * @param slot    the slot, or -1
@@ -85,7 +116,8 @@ final class Jdbc {
         for (int attempt = 1; ; attempt++) {
             Connection connection = connection(verb, subject, slot);
             try (connection) {
-                return work.run(new JdbcSession(connection, tables, queryTimeoutSeconds));
+                JdbcSession session = new JdbcSession(connection, tables, queryTimeoutSeconds);
+                return connection.getAutoCommit() ? runCommitting(session, verb, subject, slot, work) : runSwitched(session, verb, subject, slot, work);
             } catch (SQLException e) {
                 if (attempt < RETRIES && dialect.isRetryable(e)) {
                     continue;
@@ -96,6 +128,68 @@ final class Jdbc {
                 throw new JdbcStoreException(operation(verb, subject, slot) + " failed on " + dialect.name(), e);
             }
         }
+    }
+
+    /**
+     * Runs {@code work} on a connection in auto-commit mode, and fails when it left that mode meanwhile. A (JTA) connection
+     * may join the caller's transaction only with its first statement, and a lazy one shows the mode of the physical
+     * connection only then: the writes are not committed, so what they reserved must not be handed out. Nothing was, so
+     * whatever becomes of them costs at most a gap.
+     */
+    private <T> T runCommitting(JdbcSession session, String verb, String subject, int slot, SessionWork<T> work) throws SQLException {
+        T result = work.run(session);
+        if (!session.connection().getAutoCommit()) {
+            throw notAutoCommit(verb, subject, slot, new SQLException("auto-commit was on before the first statement and is off after it"));
+        }
+        return result;
+    }
+
+    /**
+     * Runs {@code work} on a connection handed out with auto-commit off, as a pool of {@code autoCommit=false} does:
+     * switches it to auto-commit for the work, and back. Otherwise the pool rolls the writes back when the connection is
+     * closed, after their ids were handed out. A commit at the end would not do: the work relies on auto-commit, since its
+     * compare-and-set loops read what others wrote meanwhile, a duplicate key must not abort a transaction it shares with
+     * the statements after it (PostgreSQL), and {@link JdbcSession#transaction} opens its own.
+     *
+     * <p>A failure to switch back fails the operation although the work is committed, as in {@code transaction}: the caller
+     * takes it for a lost response, whose retry costs at most a gap.
+     */
+    private <T> T runSwitched(JdbcSession session, String verb, String subject, int slot, SessionWork<T> work) throws SQLException {
+        Connection connection = session.connection();
+        try {
+            connection.setAutoCommit(true);
+        } catch (SQLException e) {
+            throw notAutoCommit(verb, subject, slot, e);
+        }
+        Throwable failure = null;
+        try {
+            if (!connection.getAutoCommit()) {
+                throw notAutoCommit(verb, subject, slot, new SQLException("setAutoCommit(true) had no effect"));
+            }
+            return runCommitting(session, verb, subject, slot, work);
+        } catch (SQLException | RuntimeException | Error e) {
+            failure = e;
+            throw e;
+        } finally {
+            try {
+                connection.setAutoCommit(false);
+            } catch (SQLException e) {
+                if (failure == null) {
+                    throw e;
+                }
+                failure.addSuppressed(e);
+            }
+        }
+    }
+
+    /**
+     * The failure of a connection that does not take auto-commit, or does not keep it. Not an {@link SQLException}, so that
+     * {@link #run} does not try again: a connection of a (JTA) transaction of the caller refuses it every time.
+     */
+    private JdbcStoreException notAutoCommit(String verb, String subject, int slot, SQLException cause) {
+        return new JdbcStoreException(operation(verb, subject, slot) + " failed on " + dialect.name() + ": the connection is not in auto-commit mode,"
+            + " so the store cannot commit its own writes. If the DataSource joins the caller's (JTA or Spring) transaction,"
+            + " give the store a plain DataSource", cause);
     }
 
     static String operation(String verb, String subject, int slot) {

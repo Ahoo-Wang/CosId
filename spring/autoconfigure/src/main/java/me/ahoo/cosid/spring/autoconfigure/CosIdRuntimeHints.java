@@ -64,6 +64,8 @@ public class CosIdRuntimeHints implements RuntimeHintsRegistrar {
         // SpringDataRedisScripts reads the configuration of a Lettuce factory to tell a static master/replica one (#1445).
         hints.reflection().registerTypeIfPresent(classLoader, "org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory",
             type -> type.withField("configuration"));
+        // The JDBC store looks it up to refuse a data source that wraps one: it would commit the caller's transaction.
+        hints.reflection().registerTypeIfPresent(classLoader, "org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy");
         new BindingReflectionHintsRegistrar().registerReflectionHints(hints.reflection(), CosIdEndpoint.Generator.class);
         // The registrar binds cosid.* through the Binder itself, while the bean definitions are processed: every record of it.
         BindableRuntimeHintsRegistrar.forTypes(CosIdProperties.class).registerHints(hints, classLoader);

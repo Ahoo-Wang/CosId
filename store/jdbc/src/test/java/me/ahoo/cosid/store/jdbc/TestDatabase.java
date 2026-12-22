@@ -48,6 +48,7 @@ enum TestDatabase {
     private final JdbcDialect dialect;
     private final Supplier<JdbcDatabaseContainer<?>> container;
     private volatile HikariDataSource dataSource;
+    private volatile HikariDataSource manualCommitDataSource;
 
     TestDatabase(JdbcDialect dialect, Supplier<JdbcDatabaseContainer<?>> container) {
         this.dialect = dialect;
@@ -90,9 +91,28 @@ enum TestDatabase {
             synchronized (this) {
                 current = dataSource;
                 if (current == null) {
-                    current = open();
+                    current = open(true);
                     new JdbcStore(current, dialect, JdbcTables.DEFAULT, TIMEOUT).initSchema();
                     dataSource = current;
+                }
+            }
+        }
+        return current;
+    }
+
+    /**
+     * A pool of {@code autoCommit=false} on the same database ({@code spring.datasource.hikari.auto-commit=false}), which
+     * rolls back what a borrower left uncommitted; the schema is created through {@link #dataSource()}.
+     */
+    DataSource manualCommitDataSource() {
+        dataSource();
+        HikariDataSource current = manualCommitDataSource;
+        if (current == null) {
+            synchronized (this) {
+                current = manualCommitDataSource;
+                if (current == null) {
+                    current = open(false);
+                    manualCommitDataSource = current;
                 }
             }
         }
@@ -114,14 +134,15 @@ enum TestDatabase {
         return new String[] {started.getJdbcUrl(), started.getUsername(), started.getPassword()};
     }
 
-    private HikariDataSource open() {
+    private HikariDataSource open(boolean autoCommit) {
         String[] settings = connectionSettings();
         HikariConfig config = new HikariConfig();
         config.setJdbcUrl(settings[0]);
         config.setUsername(settings[1]);
         config.setPassword(settings[2]);
         config.setMaximumPoolSize(16);
-        config.setPoolName("cosid-test-" + name().toLowerCase(Locale.ROOT));
+        config.setAutoCommit(autoCommit);
+        config.setPoolName("cosid-test-" + name().toLowerCase(Locale.ROOT) + (autoCommit ? "" : "-manual-commit"));
         return new HikariDataSource(config);
     }
 
@@ -130,6 +151,13 @@ enum TestDatabase {
      */
     JdbcStore store() {
         return new JdbcStore(dataSource(), dialect, JdbcTables.DEFAULT, TIMEOUT);
+    }
+
+    /**
+     * A new store instance on the shared data, over {@link #manualCommitDataSource()}.
+     */
+    JdbcStore manualCommitStore() {
+        return new JdbcStore(manualCommitDataSource(), dialect, JdbcTables.DEFAULT, TIMEOUT);
     }
 
     /** The containers, started once per JVM; Testcontainers' Ryuk removes them when the JVM exits. */

@@ -398,7 +398,9 @@ Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by s
      `--slot-offset 0` migrates it at once, every service sharing it stopped.
   2. Migrate each service as usual; its `apply` refuses until step 1 is done, and `config` writes
      `cosid.machines.generator` and `machine: generator` on its cosid80.
-  Every service sharing the namespace uses the same `bits`, `tolerance` and `slot-offset`.
+  Every service sharing the namespace uses the same `bits`, `tolerance` and `slot-offset`. With friendly text also the same
+  `zone`: `config` writes it per service, from its own `zone-id` or `--zone`, and nothing checks it. A slot that passes to a
+  service whose zone is behind can repeat ids.
 - **A snowflake in a namespace of its own migrates the same way.** A 4.x snowflake definition with a `namespace` other
   than `cosid.namespace` (`cosid.snowflake.provider.<name>.namespace`, or the share's) had its machine id distributed
   there, with its own `machine-bit`, often so that several services issue apart. 5.0 gives each such namespace a named

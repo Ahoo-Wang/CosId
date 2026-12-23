@@ -184,6 +184,8 @@ What keeps a plausible configuration from issuing 4.x ids again (pre-RC review):
   id at or above the offset. `--slot-offset 0` migrates it at once,
   every sharing service stopped. Each service's `apply` then refuses unless the shared namespace is prepared as its plan
   saw it, and `config` writes `cosid.machines.generator` (with that `slot-offset`) and `machine: generator` on cosid80.
+  With friendly text the sharing services also need the same `zone`: `config` writes it per service, from its own `zone-id`
+  or `--zone`, and nothing checks it; a slot that passes to a service whose zone is behind can repeat ids.
   With the CosIdGenerator disabled, the machine records of that namespace count for T4 and the quiet period.
 - **A snowflake in a namespace of its own** (R2-parity-01): 4.x distributed its machine id there with its own
   `machine-bit`, possibly shared across services. It is migrated the same way, once, before each service; its slot bits

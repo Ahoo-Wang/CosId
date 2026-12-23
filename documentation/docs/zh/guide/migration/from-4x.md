@@ -336,7 +336,8 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
      没有机制阻止 4.x 用完余量，所以计划记录 `guaranteed: false`。有偏移时 4.x 可以继续运行，各服务逐个切换；切换期间不要把 4.x 扩容到偏移以上（`verify` 会检查）。
      `--slot-offset 0` 表示一次性切换，共享它的服务都必须停止。
   2. 照常迁移各服务：在第 1 步完成之前，服务的 `apply` 会拒绝执行；`config` 会写出 `cosid.machines.generator`，并给 cosid80 写 `machine: generator`。
-  共享该命名空间的所有服务必须使用相同的 `bits`、`tolerance` 与 `slot-offset`。
+  共享该命名空间的所有服务必须使用相同的 `bits`、`tolerance` 与 `slot-offset`。使用 friendly 文本时 `zone` 也必须相同：`config` 按每个服务自己的
+  `zone-id` 或 `--zone` 写出，没有任何检查；槽位转到时区靠后的服务时，可能重复 ID。
 - **独立命名空间的 snowflake 按同样的方式迁移。** 4.x 的 snowflake 定义若有与 `cosid.namespace` 不同的 `namespace`
   （`cosid.snowflake.provider.<name>.namespace` 或共享 snowflake 的），它的机器号就在那个命名空间按自己的 `machine-bit` 分配，
   常用来让多个服务的号互不重复。5.0 为每个这样的命名空间生成一个命名 machine `cosid.machines.<命名空间>`（字母、数字与 `-` 以外的字符换成 `-`），

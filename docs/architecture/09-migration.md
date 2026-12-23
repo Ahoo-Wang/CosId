@@ -131,6 +131,7 @@ W = max(T_apply, T4 + 1s) + sourceSkew        // sourceSkew 默认 10s,对应 4.
     `bits`/`tolerance`/`slot-offset` 取自本服务 `apply-result.json` 记录的共享命名空间元数据(未迁移时写 offset 0、bits 10 并报告);bits 默认沿用 `cosid.machine.machine-bit`(10),
     因为 5.0 的 bits 是每个命名空间预建的槽位数,不是 4.x 的 20 位节点宽度),并让转换出的 `cosid80` 写 `machine: generator`。
     报告提示:峰值 Pod 总数(含 surge)超过 1024 时调大 bits,且受 `slotOffset + 2^bits ≤ 2^nodeBits` 约束;共享该命名空间的全部服务必须用相同的 `bits`、`tolerance`、`slotOffset`。
+    friendly 文本的 `zone` 也必须相同:`config` 按各服务自己的 `zone-id` 或 `--zone` 写出,没有任何检查,槽位转到时区靠后的服务时可能重复 ID(03 §1)。
   - 共享命名空间**单独迁移一次**:`plan/apply --namespace <共享命名空间>`,只做 M2。`plan` 读出 4.x 记录中出现过的最大机器号 `M`,
     默认 `slotOffset = 2^nodeBits − 2^bits`,把 5.0 的槽位放在节点空间顶端,给 4.x 留出最大余量(cosid80 默认节点 20 位、bits 10 时约 104 万个机器号);`--slot-offset` 可改。
     `plan` 报告并在 `plan.json` 记录 `headroom = offset − (M + 1)`(4.x 还能分出多少机器号才会与 5.0 相交),低于 `2^bits` 时升级为醒目警告。

@@ -18,8 +18,10 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import me.ahoo.cosid.migration.ApplyResult;
+import me.ahoo.cosid.migration.MigrationAbortedException;
 import me.ahoo.cosid.time.Layout;
 
 import org.junit.jupiter.api.Test;
@@ -446,6 +448,27 @@ class FlatConfigDottedNamesTest {
         Map<String, Object> generators = (Map<String, Object>) ((Map<String, Object>) conversion.model().get("cosid")).get("generators");
         assertThat(((Map<String, Object>) generators.get("orders.Order")).get("step"), is(50L));
         assertThat(conversion.report().stream().noneMatch(line -> line.contains("dropped")), is(true));
+    }
+
+    @Test
+    void relaxedSpellingsOfOneEntryAcrossDocumentsAreRefused() {
+        // #1547: Spring Boot binds trade-id and tradeId to one provider, so the overriding document must not be
+        // merged beside the base one under another name.
+        String yaml = """
+            cosid:
+              snowflake:
+                enabled: true
+                provider:
+                  trade-id: { epoch: 1700000000000 }
+            ---
+            cosid:
+              snowflake:
+                provider:
+                  tradeId: { epoch: 1600000000000 }
+            """;
+        String message = assertThrows(MigrationAbortedException.class, () -> FlatConfig.ofYaml(yaml)).getMessage();
+        assertThat(message, containsString("cosid.snowflake.provider.trade-id"));
+        assertThat(message, containsString("cosid.snowflake.provider.tradeId"));
     }
 
     @Test

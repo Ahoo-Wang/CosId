@@ -167,6 +167,7 @@ final class ConfigDocuments {
                 }
             }
             merged.add(label);
+            requireOneSpelling(source, values, document.values());
             values.putAll(document.values());
             ignoredDottedKeys.addAll(document.ignoredDottedKeys());
         }
@@ -205,6 +206,37 @@ final class ConfigDocuments {
         profiles.stream().filter(profile -> !mentioned.contains(profile) && group(documents, profile).isEmpty()).distinct()
             .forEach(profile -> notes.add("--profile " + profile + ": no document of " + source + " names this profile, check its spelling"));
         return new FlatConfig(values, ignoredDottedKeys, notes);
+    }
+
+    /**
+     * Refuses a document that spells a map entry differently from an earlier merged document. Spring Boot compares such names
+     * without case, dashes and underscores, so {@code trade-id} and {@code tradeId} are one entry: merged as two, the base value
+     * and the overriding one both survive, and the converted file binds the wrong one (#1547). Spellings within one document
+     * are not refused here.
+     *
+     * @param source   the name of the file, for messages
+     * @param earlier  the values of the documents merged so far
+     * @param document the values of the document to merge next
+     * @throws MigrationAbortedException if the document spells an entry differently from an earlier one
+     */
+    private static void requireOneSpelling(String source, Map<String, String> earlier, Map<String, String> document) {
+        Map<String, Set<String>> spellingsOf = new TreeMap<>();
+        for (String key : earlier.keySet()) {
+            FlatConfig.entryOf(key).ifPresent(entry -> spellingsOf.computeIfAbsent(uniform(entry), k -> new TreeSet<>()).add(entry));
+        }
+        for (String key : document.keySet()) {
+            Optional<String> entry = FlatConfig.entryOf(key);
+            if (entry.isEmpty()) {
+                continue;
+            }
+            for (String spelling : spellingsOf.getOrDefault(uniform(entry.get()), Set.of())) {
+                if (!spelling.equals(entry.get())) {
+                    throw new MigrationAbortedException(source + ": " + spelling + " and " + entry.get() + " name one entry in Spring Boot, which"
+                        + " compares names without case, dashes and underscores, but are spelled differently in two documents. Use one spelling"
+                        + " for the entry in every document, the one production uses");
+                }
+            }
+        }
     }
 
     private static boolean unresolved(String text) {

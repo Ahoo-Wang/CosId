@@ -441,6 +441,23 @@ public final class FlatConfig {
     }
 
     /**
+     * The map entry a canonical key sets, as its map parent and the name as written ({@code cosid.snowflake.provider.trade-id}),
+     * or empty for a key under no map and for a bracketed name, which Spring Boot compares as written, not relaxed.
+     *
+     * @param key the canonical key
+     * @return the entry, or empty
+     */
+    static Optional<String> entryOf(String key) {
+        for (String parent : MAP_PARENTS) {
+            String prefix = parent + ".";
+            if (key.startsWith(prefix) && !key.startsWith("[", prefix.length())) {
+                return Optional.of(parent + "." + firstSegment(key.substring(prefix.length())));
+            }
+        }
+        return Optional.empty();
+    }
+
+    /**
      * The canonical key prefix of a map entry: bracketed when the name carries a dot, so the name stays one segment.
      *
      * @param parent the canonical key of the map

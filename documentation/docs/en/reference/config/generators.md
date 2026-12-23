@@ -188,9 +188,10 @@ cosid:
   [of several](../../guide/concepts/slot-lease.md#ids-unique-across-services), need the same `zone` for `cosid80`, and for a
   `snowflake` of which you keep only the text, also when none of their zones sets its clocks back: an instance in UTC that takes over the slot of one in Asia/Shanghai can repeat
   its ids of the last eight hours. Nothing checks this.
-- Change all instances together, not one of them first, and **keep the fixed offset when you roll back to an earlier
-  version**: in winter the clocks of the zone are behind the new offset. An instance on the zone, not changed yet or changed
-  back, that starts after one on the offset has stopped can take its slot and repeat ids of the last hour. While its zone is
+- Change all instances together: stop every one on the zone before the first one on the offset starts. And **keep the fixed
+  offset when you roll back to an earlier version**. In winter the clocks of the zone are behind the new offset. An instance
+  on the zone, not changed yet or changed back, that starts or takes a new slot after losing its lease can get the slot of a
+  stopped one on the offset and repeat ids of the last hour. While its zone is
   at the offset you set, both write the same text and nothing repeats: for hosts of one zone, that is its summer. A host in a
   zone further west is behind the offset all year, by the whole difference. The same goes for a `snowflake` of which you keep
   only the text.

@@ -73,7 +73,8 @@ layout checks and the warnings. Fix what it asks for and plan again:
   profile would bring its machine id, epoch or namespace. Give the same profiles to `apply` and `config`.
   - **Never name the profiles of different deployments together** (one runs with `eu`, one with `us`): the last document would
     win, and all of them would get its machine id. Run `config` once per deployment, with its own `--profile` and `--output`.
-    One `plan` and `apply` serve them all while their namespace, stores, layouts and group patterns are the same.
+    One `plan` and `apply` serve them all while their namespace, stores and group patterns are the same. Their layouts may
+    differ: each keeps its own, and `config` warns about it.
   - If the file activates profiles by a placeholder (`spring.profiles.active: ${STAGE:prod}`, or `@..@`, which Maven fills
     in), name the ones production has instead of `default`, or pass a copy of the file with the value written out; for `@..@`
     that is the file in the built jar.
@@ -220,8 +221,19 @@ Where they differ, 5.0 can have issued ids of 4.x again since the migration. Do 
 - **Epoch**: take the new one at once if it is earlier than the one 5.0 runs with. If 5.0 runs with the earlier one, keep it:
   its ids are ahead of every 4.x id, and with a later epoch 5.0 would reach its own ids again and repeat them.
 - **Machine slot**: take the new output, with every instance stopped first.
-- **Period, or misread keys**: stop 5.0, `plan` and `apply` again with the new tool, and take the new output. Where the 4.x
-  counters are sealed, the counts go on past the seal, 2^40 higher, above everything 5.0 issued.
+- **Namespace**: take the new output, with every instance stopped first and the last 5.0 ceiling passed (the lease `ttl` plus
+  `tolerance`, 31s by default): both namespaces hand out the same machine slots. Segments 5.0 counted in the wrong namespace
+  do not come along. Before the start, move those of the right one past every id 5.0 issued, as for the period below.
+- **Misread keys**: stop 5.0, `plan` and `apply` again with the new tool, and take the new output. Each key goes on past what
+  4.x and 5.0 issued from it, 2^40 higher where the 4.x counters are sealed.
+- **Period**: 5.0 counted in keys of its days, and `apply` moves only the months 4.x has a key for. A month that began after
+  the migration would open at 1 and repeat the numbers of its days. The same goes for a year.
+  1. Stop 5.0 and read the largest next value among the day keys of the current month, in JDBC
+     `select max(next_value) from cosid_range where range_key like 'shop/order/202612__';`
+     ([other stores](../backends/index.md)).
+  2. `plan` and `apply` again with the new tool. With `--no-seal-source` add `--gap <that value>`; it moves every counter up.
+  3. Take the new output, and set the `initial-offset` of the generator to that value or more: it is where a month without a
+     key begins. Remove it when the month is over, or every later month begins there too.
 :::
 
 The CosIdGenerator keys map as follows (`config` writes them):

@@ -259,8 +259,9 @@ makes ids repeat. So the operator names them, on `plan`, `apply` and `config` al
   file count. The report lists the documents merged and left out, and a named profile no document mentions.
 - Deployments that run with different profiles (one with `eu`, one with `us`) are never named together: the last document
   would win, and all of them would get its static machine id. The report warns when documents of two profiles set a
-  `cosid.*` key to different values, but not when only one of them overrides the base document. Run `config` once per deployment, with its own `--profile` and `--output`. One `plan`
-  and `apply` serve them all while their namespace, stores, layouts and group patterns are the same.
+  `cosid.*` key to different values, but not when only one of them overrides the base document. Run `config` once per deployment, with its own
+  `--profile` and `--output`. One `plan` and `apply` serve them all while their namespace, stores and group patterns are the
+  same. Their layouts may differ: each keeps its own, and `config` warns about it.
 - Without `--profile`, a conditional document that sets a `cosid.*` key is refused, with its expression. One that sets none
   is ignored.
 - `spring.config.activate.on-cloud-platform`, or a placeholder in `on-profile` (`${..}`, or `@..@`, which Maven fills in when

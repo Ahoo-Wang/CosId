@@ -67,7 +67,8 @@ java -jar cosid-migration.jar plan \
   Spring Boot 的方式合并，报告列出合并与排除的文档。不给出时这样的文件会被拒绝：其他 profile 的文档会带来它的机器号、epoch 或命名空间。
   `apply` 与 `config` 要给出相同的 profile。
   - **不要把不同部署的 profile 写在一起**（一个部署用 `eu`，另一个用 `us`）：后面的文档会覆盖前面的，所有部署都会得到它的机器号。请为每个部署各执行一次
-    `config`，使用它自己的 `--profile` 与 `--output`。只要命名空间、存储、布局与分组 pattern 都相同，`plan` 与 `apply` 只需执行一次。
+    `config`，使用它自己的 `--profile` 与 `--output`。只要命名空间、存储与分组 pattern 都相同，`plan` 与 `apply` 只需执行一次。
+    布局可以不同：每个部署保留自己的布局，`config` 会给出警告。
   - 文件用占位符激活 profile 时（`spring.profiles.active: ${STAGE:prod}`，或由 Maven 填写的 `@..@`），请写出生产实际的 profile，不要写 `default`；
     或者传入写明取值的副本；对 `@..@` 来说就是构建出的 jar 中的那个文件。
   - 带 `on-cloud-platform` 的文档是否生效无法判定。它设置了 `cosid.*` key 时，请传入一个副本：保留在生产中生效的文档并去掉该条件，删除其余带该条件的文档。
@@ -181,7 +182,14 @@ java -jar cosid-migration.jar config --input application.yaml --result apply-res
 - **epoch**：新值早于 5.0 正在使用的值时，立即换用新值。如果 5.0 正在使用的值更早，就保留它：它的 ID 已经大于所有 4.x 的 ID，换成更晚的 epoch 后，
   5.0 会再次走到自己发过的 ID 并重复。
 - **机器槽位**：先停止所有实例，再换用新的输出。
-- **周期或读错的 key**：停止 5.0，用新工具重新 `plan` 与 `apply`，再换用新的输出。4.x 的计数已封存时，新的计数从封存值之后继续（大 2^40），高于 5.0 发过的所有号。
+- **命名空间**：先停止所有实例，并等到 5.0 的最后一个 ceiling 过去（租约 `ttl` 加 `tolerance`，默认 31 秒），再换用新的输出：两个命名空间会分出相同的机器槽位。
+  5.0 在错误的命名空间里计数的号段不会跟过来：启动之前，把正确命名空间里的计数移到 5.0 发过的所有号之上，做法同下面的“周期”。
+- **读错的 key**：停止 5.0，用新工具重新 `plan` 与 `apply`，再换用新的输出。每个 key 都从 4.x 与 5.0 用它发过的号之后继续，4.x 的计数已封存时大 2^40。
+- **周期**：5.0 按天的 key 计数，而 `apply` 只移动 4.x 中已有 key 的月份。迁移之后才开始的月份会从 1 开始，重复这个月里各天发过的号。按年计数时同理。
+  1. 停止 5.0，读出当前月份各天 key 中最大的下一个值，JDBC 中为
+     `select max(next_value) from cosid_range where range_key like 'shop/order/202612__';`（[其他存储](../backends/index.md)）。
+  2. 用新工具重新 `plan` 与 `apply`。使用 `--no-seal-source` 时加上 `--gap <该值>`，它会把每个计数都往上移。
+  3. 换用新的输出，并把该生成器的 `initial-offset` 设为该值或更大：没有 key 的月份从这里开始。这个月结束后请去掉它，否则以后每个月都从这里开始。
 :::
 
 CosIdGenerator 的键按下表对应（`config` 会写出）：

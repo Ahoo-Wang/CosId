@@ -61,7 +61,7 @@ java -jar cosid-migration.jar purge  --to <5.0 存储> --namespace app --before 
     匹配的文档按文件顺序合并,后者覆盖前者,判定与 Spring Boot 一致:名称、`!`、`&`、`|`、括号、列表,以及文件里的 `spring.profiles.include` 与 `spring.profiles.group`。
     报告列出合并与排除的文档;没有任何文档提到的 profile 给出警告。
   - 使用不同 profile 的部署不能写在一起:后面的文档会覆盖前面的,所有部署都会得到它的静态机器号。每个部署各执行一次 `config`,使用自己的 `--profile` 与 `--output`;
-    命名空间、存储、布局与分组 pattern 都相同时,`plan` 与 `apply` 只需执行一次。给出多个 profile 而不同条件的文档对同一个 `cosid.*` key 取值不同时,报告给出警告。
+    命名空间、存储与分组 pattern 都相同时,`plan` 与 `apply` 只需执行一次(布局可以不同:各自保留,`config` 给出警告)。给出多个 profile 而不同条件的文档对同一个 `cosid.*` key 取值不同时,报告给出警告。
   - 不带 `--profile` 时,只要有条件的文档设置了 `cosid.*` key 就拒绝,并给出它的表达式;没有设置的忽略。
   - `spring.config.activate.on-cloud-platform` 与 `on-profile` 中的占位符在这里无法判定:这样的文档设置了 `cosid.*` key、又没有被 profile 排除时,拒绝。
     占位符指 `${..}`,以及 Maven 资源过滤的 `@..@`。文件自己激活的 profile 含占位符时(如 `spring.profiles.active: ${STAGE:prod}`)同样无法判定,带 `on-cloud-platform` 的文档设置 `spring.profiles.*` 时也一样:只要有文档按 profile 设置 `cosid.*` key 就拒绝。

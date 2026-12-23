@@ -14,7 +14,7 @@ services:
       timeout: 3s
       retries: 5
   cosid-server:
-    image: ahoowang/cosid-server:${COSID_VERSION:-5.1.2-SNAPSHOT}
+    image: ahoowang/cosid-server:${COSID_VERSION:-5.1.2}
     depends_on:
       redis:
         condition: service_healthy

@@ -13,10 +13,15 @@
 
 package me.ahoo.cosid.migration.config;
 
+import me.ahoo.cosid.migration.MigrationAbortedException;
+
+import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import com.fasterxml.jackson.dataformat.yaml.YAMLParser;
 
 import java.io.IOException;
 import java.io.StringReader;
@@ -110,7 +115,7 @@ public final class FlatConfig {
     public static FlatConfig load(Path file, List<String> profiles) {
         try {
             String text = Files.readString(file, StandardCharsets.UTF_8);
-            List<ConfigDocuments.Document> documents = file.toString().endsWith(".properties") ? propertiesDocuments(text) : yamlDocuments(text);
+            List<ConfigDocuments.Document> documents = file.toString().endsWith(".properties") ? propertiesDocuments(text) : yamlDocuments(String.valueOf(file.getFileName()), text);
             return ConfigDocuments.merge(String.valueOf(file.getFileName()), documents, profiles);
         } catch (IOException e) {
             throw new UncheckedIOException("Reading " + file + " failed: " + e.getMessage(), e);
@@ -125,7 +130,7 @@ public final class FlatConfig {
      */
     public static FlatConfig ofYaml(String yaml) {
         try {
-            return ConfigDocuments.merge("the YAML text", yamlDocuments(yaml), List.of());
+            return ConfigDocuments.merge("the YAML text", yamlDocuments("the YAML text", yaml), List.of());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
@@ -146,7 +151,28 @@ public final class FlatConfig {
         return documents;
     }
 
-    private static List<ConfigDocuments.Document> yamlDocuments(String text) throws IOException {
+    /**
+     * Refuses the YAML features the tree model does not resolve as Spring Boot does: anchors and aliases ({@code &x},
+     * {@code *x}) and merge keys ({@code <<}). Their settings would be silently lost (#1543), so the operator must pass an
+     * expanded copy of the file instead.
+     */
+    private static void refuseAnchorsAndMerges(String source, String text) throws IOException {
+        try (JsonParser parser = YAML.getFactory().createParser(text)) {
+            while (parser.nextToken() != null) {
+                if (parser instanceof YAMLParser yaml && yaml.isCurrentAlias()) {
+                    throw new MigrationAbortedException(source + ": YAML aliases (*name) are not expanded here, so the settings they"
+                        + " share would be lost; pass an expanded copy of the file without anchors, aliases or merge keys");
+                }
+                if (parser.currentToken() == JsonToken.FIELD_NAME && "<<".equals(parser.currentName())) {
+                    throw new MigrationAbortedException(source + ": YAML merge keys (<<) are not expanded here, so the settings they"
+                        + " share would be lost; pass an expanded copy of the file without anchors, aliases or merge keys");
+                }
+            }
+        }
+    }
+
+    private static List<ConfigDocuments.Document> yamlDocuments(String source, String text) throws IOException {
+        refuseAnchorsAndMerges(source, text);
         List<ConfigDocuments.Document> documents = new ArrayList<>();
         var nodes = YAML.readerFor(JsonNode.class).readValues(text);
         while (nodes.hasNext()) {

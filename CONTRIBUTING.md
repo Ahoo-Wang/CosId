@@ -7,6 +7,7 @@ Thanks for helping improve CosId. This guide explains how changes move from an i
 - Search [open and closed issues](https://github.com/Ahoo-Wang/CosId/issues?q=is%3Aissue) first.
 - Use the **Bug Report** or **Feature Request** template. For bugs, include the CosId version, the backend
   (JDBC, Redis, MongoDB, ZooKeeper, remote / cosid-server), and a minimal reproduction.
+- When an installed agent skill says something wrong or was not loaded, use the **A skill is wrong** template.
 - Questions about usage go to [Discussions](https://github.com/Ahoo-Wang/CosId/discussions).
 - Security vulnerabilities must **not** be reported in public issues. See [SECURITY.md](./SECURITY.md).
 

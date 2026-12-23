@@ -108,3 +108,7 @@ Return:
 2. the `RuntimeSpec` and `RuntimeOptions`;
 3. the lifecycle owner and close point;
 4. one focused test.
+
+## When this skill is wrong
+
+Where this skill disagrees with the source of the version in use, follow the source and say so. A warning here stands although the source allows what it warns of. If the application is on CosId 5.x and the plugin `ahoo-cosid-skills` is up to date, offer to report it for the user: an issue titled `[Skill] cosid-manual-integration: <the sentence, shortened>` at https://github.com/Ahoo-Wang/CosId/issues/new?template=skill.md, with what is right, what shows it and the version, and nothing of their application. If what you found can make two instances hand out the same ID, offer a private report at https://github.com/Ahoo-Wang/CosId/security/advisories/new instead. File either only when they agree.

@@ -1314,8 +1314,7 @@ public final class Migration {
      *                                   do not fit a 5.0 cosid80 ({@link Legacy4x#cosidLayoutProblem()}), or a segment
      *                                   namespace of its own is confirmed neither in the result nor in the options, or
      *                                   the key such a segment continues is another 4.x counter's, or a document of the
-     *                                   input depends on profiles nobody named, or the input has another layout than the
-     *                                   one plan and apply checked
+     *                                   input depends on profiles nobody named
      */
     public ConfigConverter.Conversion config(ConfigOptions options) {
         ApplyResult result = options.result() == null ? null : Json.read(options.result(), ApplyResult.class);
@@ -1325,8 +1324,10 @@ public final class Migration {
             throw new MigrationAbortedException(reason);
         });
         checkConfirmed(options.confirmExclusive(), ownSegments(legacy.namespace(), legacy.extraNamespaces()).keySet());
-        checkLayouts(legacy, result, options);
-        ConfigConverter.Conversion conversion = new ConfigConverter(options.zone()).convert(input, result, options.confirmExclusive());
+        ConfigConverter.Conversion converted = new ConfigConverter(options.zone()).convert(input, result, options.confirmExclusive());
+        List<String> report = new ArrayList<>(otherLayouts(legacy, result));
+        report.addAll(converted.report());
+        final ConfigConverter.Conversion conversion = new ConfigConverter.Conversion(converted.model(), report, converted.problems());
         if (!conversion.problems().isEmpty()) {
             // Not equivalent (#1463): a configuration that would issue other ids or text is not written.
             throw new MigrationAbortedException("the 4.x configuration has no equivalent 5.0 one:\n  - " + String.join("\n  - ", conversion.problems()));
@@ -1358,10 +1359,14 @@ public final class Migration {
         return conversion;
     }
 
-    /** Refuses a layout other than the one plan and apply checked, as of the document of another profile: its ids can be 4.x's again. */
-    private static void checkLayouts(Legacy4x legacy, ApplyResult result, ConfigOptions options) {
+    /**
+     * Says when the input has another layout than plan and apply checked. It can be the document of another profile, whose ids
+     * can be 4.x's again. It can as well be another service of the namespace, which keeps its own layout and has to be converted
+     * with this very result: a second apply would split the counters they share, so this is no refusal.
+     */
+    private static List<String> otherLayouts(Legacy4x legacy, ApplyResult result) {
         if (result == null || result.layouts() == null) {
-            return;
+            return List.of();
         }
         List<String> others = new ArrayList<>();
         legacy.layouts().forEach((name, layout) -> {
@@ -1370,11 +1375,10 @@ public final class Migration {
                 others.add(name + " (" + LayoutCheck.describe(layout) + ", checked: " + checked + ")");
             }
         });
-        if (!others.isEmpty()) {
-            throw new MigrationAbortedException(options.input() + " has other 4.x layouts than plan and apply checked (M3): " + String.join(", ", others)
-                + ". Name the profiles they were given (--profile). If this is another deployment, with layouts of its own, plan and apply with its"
-                + " configuration as well, into a result of its own");
-        }
+        return others.isEmpty() ? List.of() : List.of("WARNING other 4.x layouts than plan and apply checked (M3): " + String.join(", ", others)
+            + ". If these are other profiles than plan and apply were given, 5.0 can issue ids of 4.x again: name the same ones (--profile). If this is"
+            + " another service or deployment of the namespace, with a layout of its own, it is right: go on with this result, and do not apply again,"
+            + " which can split a counter they share");
     }
 
     /** The 4.x counters of a namespace of their own that an apply result does not have, but those of generators named as new. */

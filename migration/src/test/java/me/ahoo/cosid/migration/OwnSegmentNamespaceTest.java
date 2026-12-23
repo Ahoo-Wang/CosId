@@ -385,6 +385,22 @@ class OwnSegmentNamespaceTest {
         assertThat(ids, everyItem(greaterThan(5000L)));
     }
 
+    // Each keeps the epoch its ids have. A plan and apply of its own would seal the counters again and could split the share.
+    @Test
+    void aServiceWithALayoutOfItsOwnIsConvertedWithTheOneResult() throws Exception {
+        execute("insert into cosid values ('shop.order', 5000, 0)");
+        String order = yaml("shop", "      order: {}\n") + "  machine: { enabled: true, distributor: { type: jdbc } }\n";
+        Path one = write("one", order + "  snowflake: { enabled: true, provider: { trade: { epoch: 1600000000000 } } }\n");
+        Path two = write("two", order + "  snowflake: { enabled: true, provider: { trade: { epoch: 1700000000000 } } }\n");
+        assertThat(err(), plan("shop", "one", "--layout-config", one.toString()), is(0));
+        assertThat(err(), apply("one", "--layout-config", one.toString()), is(0));
+        assertThat(err(), config(one, "one", "--result", result("one")), is(0));
+        assertThat(out(), not(containsString("other 4.x layouts")));
+        assertThat(err(), config(two, "two", "--result", result("one")), is(0));
+        assertThat(out(), allOf(containsString("WARNING other 4.x layouts than plan and apply checked (M3): trade (epoch=1700000000000 "),
+            containsString("go on with this result, and do not apply again")));
+    }
+
     @Test
     void theShareARenameAndEveryNamespaceCount() throws Exception {
         execute("insert into cosid values ('shared.__share__', 10, 0), ('other.stock', 20, 0)");

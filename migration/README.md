@@ -69,10 +69,11 @@ timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allo
 the seal (`--no-seal-source`) 4.x would issue again what 5.0 issued from `lastMaxId + 1`**: before starting 4.x, move
 each migrated 4.x value above everything 5.0 reserved on the key (add the seal gap by hand; the commands per backend
 are in the migration guide, "Rollback"). For time-based ids, wait until the last 5.0 ceiling has passed (the lease
-`ttl` plus `tolerance`, 31s by default) before starting 4.x again. Where a friendly CosIdGenerator ran in 5.0 with a fixed
-offset in place of its zone, as `config` writes it, set `cosid.generator.zone-id` of 4.x to that offset too (`"+02:00"` in
-YAML, without the quotes in `.properties`): in its own zone 4.x is behind the texts 5.0 wrote whenever that zone is at a
-smaller offset (by an hour in winter, for most), and would write them again. Or wait that difference in addition.
+`ttl` plus `tolerance`, 31s by default) before starting 4.x again. Where a friendly CosIdGenerator ran in 5.0 in another
+zone than 4.x wrote in, a fixed offset as `config` writes it or the zone of other servers (`--zone`), set
+`cosid.generator.zone-id` of every 4.x server to that one too (`"+02:00"` in YAML, without the quotes in `.properties`): in its own zone 4.x is behind the texts 5.0 wrote whenever that zone is at a
+smaller offset (by an hour in winter, for most; by hours for servers further west), and would write them again. Or wait that difference in
+addition.
 
 **A forgotten 4.x instance** after `apply --observe 0`: the seal keeps its new ranges `2^40` above 5.0's, and `verify`
 reports the segment as grown. It cannot keep its time-based ids apart, which is what the quiet period is for.
@@ -141,7 +142,7 @@ enabled; `--rename` overrides). 5.0 generator names cannot contain `/`. Keys tha
 | `machineTarget` | where the slots went when not in `target` (`--machine-to`) |
 | `generatorNamespace`, `machineNamespaces` | as in the plan, as `apply` found them prepared: `config` writes `cosid.machines.<machine>` from them |
 | `confirmedExclusive[]` | the 4.x namespaces of `--confirm-exclusive`: `config` converts their segments on it; missing in results before 5.1.2, whose `apply` did not ask |
-| `layouts` | 5.0 generator → the 4.x layout that `apply`, or else `plan`, checked (M3): `config` refuses another one; missing in results before 5.1.2 |
+| `layouts` | 5.0 generator → the 4.x layout that `apply`, or else `plan`, checked (M3): `config` warns about another one; missing in results before 5.1.2 |
 | `warnings[]` | everything else to read |
 
 ## Commands
@@ -209,8 +210,9 @@ What keeps a plausible configuration from issuing 4.x ids again (pre-RC review):
   period (4, 6 or 8 digits); a generator 4.x never issued from is named with `--allow-new`. Keys of its name but of another
   period say that their pattern was read wrongly: plan and apply again. `verify` reports a key that this version reads
   otherwise than the result has it, as a `yyMM` key that a tool before 5.1.2 took for a year. The slot `bits` and
-  `tolerance` come from the result, and so do the layouts `config` compares with: it refuses a configuration with another
-  epoch or other bits than `plan` and `apply` checked, such as one read with other profiles.
+  `tolerance` come from the result, and so do the layouts `config` compares with: it warns about a configuration with another
+  epoch or other bits than `plan` and `apply` checked. Read with other profiles it is wrong; that of another service of the
+  namespace, with a layout of its own, is right: go on with the one result, a second `apply` can split a counter they share.
 - **The period is the pattern's.** 4.x counts once per group key, so `group.by: year_month_day` with the pattern `yyyyMM`
   counts per month: `config` writes `period: YEAR_MONTH`, the report says so, and the text ids stay as 4.x wrote them. A
   pattern whose keys do not change just when the year, the month or the day does (no year in it, weeks, quarters, no date
@@ -256,8 +258,8 @@ makes ids repeat. So the operator names them, on `plan`, `apply` and `config` al
   expressions with `!`, `&`, `|` and parentheses, lists, and the `spring.profiles.include` and `spring.profiles.group` of the
   file count. The report lists the documents merged and left out, and a named profile no document mentions.
 - Deployments that run with different profiles (one with `eu`, one with `us`) are never named together: the last document
-  would win, and all of them would get its static machine id. The report warns when documents of different profiles set a
-  `cosid.*` key to different values. Run `config` once per deployment, with its own `--profile` and `--output`. One `plan`
+  would win, and all of them would get its static machine id. The report warns when documents of two profiles set a
+  `cosid.*` key to different values, but not when only one of them overrides the base document. Run `config` once per deployment, with its own `--profile` and `--output`. One `plan`
   and `apply` serve them all while their namespace, stores, layouts and group patterns are the same.
 - Without `--profile`, a conditional document that sets a `cosid.*` key is refused, with its expression. One that sets none
   is ignored.

@@ -242,16 +242,17 @@ class MisreadConfigurationTest {
 
         // The document of another profile than plan and apply had, which checked another epoch.
         Files.delete(output());
-        assertThat(config(input, "--profile", "dev"), is(1));
-        assertThat(err(), allOf(containsString("has other 4.x layouts than plan and apply checked (M3): trade (epoch=1700000000000 "),
-            containsString("checked: epoch=1600000000000 "), containsString("--profile")));
-        assertThat(Files.exists(output()), is(false));
+        assertThat(err(), config(input, "--profile", "dev"), is(0));
+        for (String report : List.of(out(), Files.readString(output()))) {
+            assertThat(report, allOf(containsString("WARNING other 4.x layouts than plan and apply checked (M3): trade (epoch=1700000000000 "),
+                containsString("checked: epoch=1600000000000 "), containsString("name the same ones (--profile)")));
+        }
 
         // With the profile named all the way, its document wins, as in Spring.
         assertThat(err(), plan("--layout-config", input, "--profile", "dev"), is(0));
         assertThat(err(), apply("--layout-config", input, "--profile", "dev"), is(0));
         assertThat(err(), config(input, "--profile", "dev"), is(0));
-        assertThat(Files.readString(output()), containsString("merged document 1, document 2 (on-profile dev)"));
+        assertThat(Files.readString(output()), allOf(containsString("merged document 1, document 2 (on-profile dev)"), not(containsString("WARNING"))));
         spec = ConfigBindingTest.specOf(output());
         assertThat(((MachineSpec.Static) spec.machine().orElseThrow()).slot(), is(1));
         assertThat(((GeneratorSpec.Snowflake) spec.generators().get("trade")).layout().epoch(), is(Instant.ofEpochMilli(1700000000000L)));

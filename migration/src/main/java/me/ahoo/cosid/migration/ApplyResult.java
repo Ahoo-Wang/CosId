@@ -50,7 +50,7 @@ import java.util.Map;
  *                           from but those {@code config} converts with this result ({@code --confirm-exclusive}); null in
  *                           results before 5.1.2, whose apply did not ask
  * @param layouts            the 4.x layout of each time-based generator that apply, or else the plan, checked (M3), by
- *                           5.0 name: {@code config} converts no other one; null in results before 5.1.2
+ *                           5.0 name: {@code config} warns about another one; null in results before 5.1.2
  */
 public record ApplyResult(String format, String planSha256, String namespace, StoreLocation source, StoreLocation target, StoreLocation machineTarget,
                           Map<String, String> renames, List<String> allowedUnmigrated, long appliedAt,

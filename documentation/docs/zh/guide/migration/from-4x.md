@@ -69,7 +69,7 @@ java -jar cosid-migration.jar plan \
   - **不要把不同部署的 profile 写在一起**（一个部署用 `eu`，另一个用 `us`）：后面的文档会覆盖前面的，所有部署都会得到它的机器号。请为每个部署各执行一次
     `config`，使用它自己的 `--profile` 与 `--output`。只要命名空间、存储、布局与分组 pattern 都相同，`plan` 与 `apply` 只需执行一次。
   - 文件用占位符激活 profile 时（`spring.profiles.active: ${STAGE:prod}`，或由 Maven 填写的 `@..@`），请写出生产实际的 profile，不要写 `default`；
-    或者传入写明取值的副本，例如构建出的 jar 中的那个文件。
+    或者传入写明取值的副本；对 `@..@` 来说就是构建出的 jar 中的那个文件。
   - 带 `on-cloud-platform` 的文档是否生效无法判定。它设置了 `cosid.*` key 时，请传入一个副本：保留在生产中生效的文档并去掉该条件，删除其余带该条件的文档。
   - 只读取你指定的文件，不读取旁边的 `application-<profile>.yaml`。
 - `--rename old=new`：不是合法 5.0 生成器名（不能含 `/`）的 4.x 名字，或你想改的名字。4.x 的 share `__share__` 变为 `default`。
@@ -176,7 +176,12 @@ java -jar cosid-migration.jar config --input application.yaml --result apply-res
 - 分组 key 是 `yyMM` 或 `yyMMdd`，而 `plan` 既没有 `--layout-config` 也没有 `--group-pattern`：`2612` 被当作 2612 年迁移，5.0 的 2026 年 12 月从 1 开始。
   现在 `verify` 会报告这样的 key。
 
-如果两者不同，5.0 自迁移以来就可能已经再次发出 4.x 的 ID。
+如果两者不同，5.0 自迁移以来就可能已经再次发出 4.x 的 ID。不要直接换上新的输出：
+
+- **epoch**：新值早于 5.0 正在使用的值时，立即换用新值。如果 5.0 正在使用的值更早，就保留它：它的 ID 已经大于所有 4.x 的 ID，换成更晚的 epoch 后，
+  5.0 会再次走到自己发过的 ID 并重复。
+- **机器槽位**：先停止所有实例，再换用新的输出。
+- **周期或读错的 key**：停止 5.0，用新工具重新 `plan` 与 `apply`，再换用新的输出。4.x 的计数已封存时，新的计数从封存值之后继续（大 2^40），高于 5.0 发过的所有号。
 :::
 
 CosIdGenerator 的键按下表对应（`config` 会写出）：
@@ -323,8 +328,8 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
   只要 5.0 在这个 key 上预留的号少于 2^40，加 2^40 就够了；否则把 4.x 的值设为不小于 5.0 预留过的最大值。每个迁移过的 key 都要做，
   包括 share（`{ns}.__share__`）和各周期 key。
 - **时间型 ID**：等最后一个 5.0 ceiling 过去（租约 `ttl` 加 `tolerance`，默认 31s）之后再重新启动 4.x。
-- **CosIdGenerator 的 friendly 文本**，且 5.0 用固定偏移代替了它的时区时（由 `config` 写出或手工设置）：启动 4.x 之前，把 4.x 的 `cosid.generator.zone-id`
-  设为同一偏移（YAML 中写 `"+02:00"`，`.properties` 中不加引号）。仍用原时区时，只要该时区当前的偏移更小（多数时区的冬季，相差一小时），
+- **CosIdGenerator 的 friendly 文本**，且 5.0 使用的时区不是 4.x 写文本所用的时区时（固定偏移，或者用 `--zone` 取了其他服务器的时区）：启动 4.x 之前，把每台 4.x 服务器的
+  `cosid.generator.zone-id` 设为 5.0 使用的那一个（YAML 中写 `"+02:00"`，`.properties` 中不加引号）。仍用原时区时，只要该时区当前的偏移更小（多数时区的冬季，相差一小时；更靠西的服务器，相差数小时），
   4.x 就落后于 5.0 写过的文本，会再写一遍。如果保留原时区，就要在上述等待之外再等待这个差值。
 
 ## 共享的 CosIdGenerator 命名空间

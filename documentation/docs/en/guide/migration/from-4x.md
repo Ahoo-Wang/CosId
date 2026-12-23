@@ -75,8 +75,8 @@ layout checks and the warnings. Fix what it asks for and plan again:
     win, and all of them would get its machine id. Run `config` once per deployment, with its own `--profile` and `--output`.
     One `plan` and `apply` serve them all while their namespace, stores, layouts and group patterns are the same.
   - If the file activates profiles by a placeholder (`spring.profiles.active: ${STAGE:prod}`, or `@..@`, which Maven fills
-    in), name the ones production has instead of `default`, or pass a copy of the file with the value written out, such as
-    the file in the built jar.
+    in), name the ones production has instead of `default`, or pass a copy of the file with the value written out; for `@..@`
+    that is the file in the built jar.
   - Whether a document with `on-cloud-platform` applies cannot be decided. If it sets `cosid.*` keys, pass a copy of the file
     that keeps the documents that apply in production, without that condition, and leaves out the others.
   - Only the file you name is read, no `application-<profile>.yaml` next to it.
@@ -215,7 +215,13 @@ configuration 5.0 runs with.
 - Group keys were `yyMM` or `yyMMdd`, and `plan` had neither `--layout-config` nor `--group-pattern`: `2612` was migrated as
   the year 2612, and 5.0 began December 2026 at 1. `verify` reports such keys now.
 
-Where they differ, 5.0 can have issued ids of 4.x again since the migration.
+Where they differ, 5.0 can have issued ids of 4.x again since the migration. Do not just deploy the new output:
+
+- **Epoch**: take the new one at once if it is earlier than the one 5.0 runs with. If 5.0 runs with the earlier one, keep it:
+  its ids are ahead of every 4.x id, and with a later epoch 5.0 would reach its own ids again and repeat them.
+- **Machine slot**: take the new output, with every instance stopped first.
+- **Period, or misread keys**: stop 5.0, `plan` and `apply` again with the new tool, and take the new output. Where the 4.x
+  counters are sealed, the counts go on past the seal, 2^40 higher, above everything 5.0 issued.
 :::
 
 The CosIdGenerator keys map as follows (`config` writes them):
@@ -380,10 +386,10 @@ Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by s
   largest id 5.0 reserved. Do it for every migrated key, the share (`{ns}.__share__`) and the periodic keys included.
 - **Time-based ids**: wait until the last 5.0 ceiling has passed (the lease `ttl` plus `tolerance`, 31s by default)
   before starting 4.x again.
-- **Friendly text of the CosIdGenerator**, where 5.0 ran with a fixed offset in place of its zone, written by `config` or by
-  hand: before starting 4.x, set its `cosid.generator.zone-id` to that offset (`"+02:00"` in YAML, without the quotes in
+- **Friendly text of the CosIdGenerator**, where 5.0 ran in another zone than 4.x wrote in, a fixed offset or the zone of
+  other servers (`--zone`): before starting 4.x, set `cosid.generator.zone-id` of every server to that one (`"+02:00"` in YAML, without the quotes in
   `.properties`). In its own zone 4.x is behind the texts 5.0 wrote whenever that zone is at a smaller offset (by an hour in
-  winter, for most zones), and would write them again. If you keep the zone, wait for that difference in addition.
+  winter, for most zones; by hours for servers further west), and would write them again. If you keep the zone, wait for that difference in addition.
 
 ## A shared CosIdGenerator namespace
 

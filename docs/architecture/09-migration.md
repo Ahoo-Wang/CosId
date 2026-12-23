@@ -52,7 +52,8 @@ java -jar cosid-migration.jar purge  --to <5.0 存储> --namespace app --before 
 - `config`:把 4.x 的 `cosid.*` 配置尽量转换为 5.0 的配置模型,无法转换的项写进报告;StaticSlot 的 `not-before` 取自 `apply-result.json`。
   每个号段与周期号段生成器都必须接上 `apply-result.json` 中的某个 key,否则拒绝(名字对不上的生成器会从头发号,重复 4.x 的号);周期号段要求有一个与它的周期长度相同(4、6 或 8 位)的 key,
   其他长度的 key 它永远不会打开(结果中有同名但周期不同的 key,说明 pattern 读错了:重新 `plan` 与 `apply`);4.x 从未发过号的生成器用 `--allow-new <generator>` 放行。
-  4.x 布局(epoch 与位宽)与 `plan`、`apply` 检查过的不同时也拒绝(`apply-result.json` 的 `layouts`),例如给出了另一组 profile。
+  4.x 布局(epoch 与位宽)与 `plan`、`apply` 检查过的不同时给出警告(`apply-result.json` 的 `layouts`),不拒绝:可能是给出了另一组 profile(应改正),也可能是同一命名空间的另一个服务
+  (各自保留布局,继续使用同一份结果;再执行一次 `apply` 会拆开共享的计数)。
   独立命名空间的号段没有得到确认(结果中的记录,或 `config` 自己的 `--confirm-exclusive`)时不写任何输出;得到确认时,报告写明计数器现在是 `{namespace}/{name}`,并且以该确认为前提。
 - **配置文件中的 profile**(`plan`、`apply`、`config` 的 `--layout-config`、`--target-config`、`--input`):文件可以含多个文档(YAML 的 `---`,`.properties` 的 `#---` / `!---`),
   带 `spring.config.activate.on-profile`(或旧的 `spring.profiles`)的文档只在部分 profile 下生效。文件本身说明不了生产用哪些 profile,而误并入其他 profile 的文档会带来它的静态机器号、epoch 或命名空间,造成重号。
@@ -171,7 +172,7 @@ friendly 文本不含时区偏移,时区回拨时钟的那一小时里,两个 ID
   取最大值时,切换时刻的本地数字只会前进,新文本不会等于 4.x 写过的文本;对东区改用 UTC 则会后退几小时,重复刚发出的文本。
   代价是:冬季显示的时间比当地时钟快;4.x 在冬季写出的文本解码出的时间也相应偏早。
 - 4.x 没有设置 `cosid.generator.zone-id` 时,用的是服务器的系统时区。`config` 取 `--zone`,没有给出则取运行它的机器的时区,并写进报告:如果它比服务器的时区靠后,5.0 会重复 4.x 写过的文本。
-- 回滚到 4.x 时,把 4.x 的 `cosid.generator.zone-id` 设为 5.0 使用的固定偏移(YAML 中加引号,`.properties` 中不加),或者在等待 ceiling 之外,再等待该偏移与原时区当前偏移之差。仍用原时区时,只要该时区当前的偏移更小(多数时区的冬季,相差一小时),
+- 回滚到 4.x 时,只要 5.0 使用的时区不是 4.x 写文本所用的时区(固定偏移,或用 `--zone` 取了其他服务器的时区),就把每台 4.x 服务器的 `cosid.generator.zone-id` 设为 5.0 使用的那一个(YAML 中加引号,`.properties` 中不加),或者在等待 ceiling 之外,再等待该偏移与原时区当前偏移之差。仍用原时区时,只要该时区当前的偏移更小(多数时区的冬季,相差一小时),
   4.x 就会再次写出 5.0 刚写过的文本。
 - snowflake 的数值 ID 仍然唯一,保留原时区,报告写明那一小时的文本可能重复。
 - 今后不再回拨的时区(UTC、`Asia/Shanghai`、固定偏移)保持不变。

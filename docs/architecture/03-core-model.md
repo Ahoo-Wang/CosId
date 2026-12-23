@@ -32,8 +32,8 @@ public record StringIdGenerator(IdGenerator ids, IdCodec codec) {
     - 出路是固定偏移量,取**该时区今后最大的偏移量**(Europe/Berlin 用 `+02:00`,America/New_York 用 `-04:00`):这样本地时间不会后退。换成更小的偏移量
       (对 UTC 以东的时区,UTC 就是)会让本地时间后退,新文本可能与最近几小时发出的相同。换之前写出的文本仍须用原时区解码。
     - 检查只看一个运行时。未设置时区时各主机用自己的系统时区,而提示只知道本机的:偏移量要取所有发过 ID 的主机中最靠东(最大)的,提示把这个条件写在偏移量之前。
-      更换时所有实例一起换:新偏移量的实例停止后,仍用原时区的实例接手其槽位,冬令时期间可能重复最近一小时。共用一个 machine 命名空间的运行时,
-      `cosid80` 的 friendly 文本必须用同一时区(槽位从 Asia/Shanghai 转到 UTC,本地时间后退八小时),即使都不回拨。这些运行时都查不出:提示只说明所有实例用同一偏移量及如何选取,其余只写在文档里。
+      更换时所有实例一起换:新偏移量的实例停止后,仍用原时区的实例接手其槽位,只要原时区当时落后于该偏移量就可能重复(同一时区:冬令时期间,最近一小时;更靠西的时区:全年,整个差值)。
+      共用一个 machine 命名空间的运行时,`cosid80` 的 friendly 文本(以及只保存文本的 `snowflake`)必须用同一时区(槽位从 Asia/Shanghai 转到 UTC,本地时间后退八小时),即使都不回拨。这些运行时都查不出:提示只说明所有实例用同一偏移量及如何选取,其余只写在文档里。
     - `Friendly.of`、`PartsCodec.friendly`、`@AsString` 以及以 `Custom` / `Instance` 交给运行时的 codec 不经过这项检查,由应用自己保证。
   - `DatePrefix.of(pattern, delimiter, source)` 只描述前缀;`apply(IdCodec inner, ZoneId zone, TimeSource time, Optional<Layout> layout)` 把它套到一个 codec 上。
     `source = ID_TIME` 取 ID 自身时间(必须提供 `layout`,仅时间型);`NOW` 取注入的 `TimeSource`(与 4.x 号段行为一致)。时区必须显式给出。

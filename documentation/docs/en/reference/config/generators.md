@@ -185,13 +185,15 @@ cosid:
   `"-04:00"`, and that further east than `"-07:00"`. `"-04:00"`, named on a laptop in America/New_York, would set production
   hosts that ran in UTC four hours back and can repeat their ids.
 - Runtimes that share a machine namespace, of one service or
-  [of several](../../guide/concepts/slot-lease.md#ids-unique-across-services), need the same `zone` for `cosid80`, also when
-  none of their zones sets its clocks back: an instance in UTC that takes over the slot of one in Asia/Shanghai can repeat
+  [of several](../../guide/concepts/slot-lease.md#ids-unique-across-services), need the same `zone` for `cosid80`, and for a
+  `snowflake` of which you keep only the text, also when none of their zones sets its clocks back: an instance in UTC that takes over the slot of one in Asia/Shanghai can repeat
   its ids of the last eight hours. Nothing checks this.
 - Change all instances together, not one of them first, and **keep the fixed offset when you roll back to an earlier
   version**: in winter the clocks of the zone are behind the new offset. An instance on the zone, not changed yet or changed
-  back, that starts after one on the offset has stopped can take its slot and repeat ids of the last hour. While the zone is
-  at its largest offset, in summer, both write the same text and the change repeats nothing.
+  back, that starts after one on the offset has stopped can take its slot and repeat ids of the last hour. While its zone is
+  at the offset you set, both write the same text and nothing repeats: for hosts of one zone, that is its summer. A host in a
+  zone further west is behind the offset all year, by the whole difference. The same goes for a `snowflake` of which you keep
+  only the text.
 - For `cosid80`, a fixed offset is the better choice also where the zone is accepted, such as `"+08:00"` for Asia/Shanghai.
   What a named zone does depends on the time zone data of the JDK: an update, often with a new base image, can bring a change
   that stops the start, or one that has already set the clocks back, and then ids of the last hours can repeat unnoticed.

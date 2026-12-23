@@ -124,14 +124,14 @@ friendly 文本是**不带偏移量**的本地时间，与 4.x 相同。时区�
 
 | 用在哪里 | 时区今后还会回拨时 |
 |---|---|
-| `cosid80` 配 `friendly` | 文本就是 ID，因此运行时拒绝启动；错误信息给出时区与应改用的偏移量 |
+| `cosid80` 配 `friendly` | 文本就是 ID，因此运行时拒绝启动；错误信息给出时区，以及该时区的主机应设置的固定偏移量 |
 | `snowflake` 配 `friendly` | 数值 ID 仍唯一，因此照常启动，并记录一条警告。文本则不唯一，不要把它当作键：带 `@CosId` 的 `String` 字段、Activiti、Flowable、Axon 以及 cosid-server 的字符串 ID 只保存文本 |
 | `Friendly.of`、`PartsCodec.friendly`、`@AsString(codec = Codec.FRIENDLY)`、自定义编解码器 | 不检查：由你自己选择时区 |
 
 不设置时区时使用系统时区。UTC、固定偏移量，以及不再回拨的时区（如 Asia/Shanghai）不会重复任何一小时，运行时可以用它们启动。即便如此，`cosid80` 仍宜用固定偏移量：
 具名时区的行为取决于 JDK 的时区数据，一次更新就可能改变它（[详情](../../reference/config/generators.md#friendly-的时区)）。
 
-这项检查只针对单个运行时。对 `cosid80` 配 `friendly`，**共用同一个机器命名空间的运行时必须使用相同的 `zone`**：槽位从 Asia/Shanghai 的实例转到 UTC 的实例时，
+这项检查只针对单个运行时。对 `cosid80` 配 `friendly`，以及只保存 friendly 文本的 `snowflake`，**共用同一个机器命名空间的运行时必须使用相同的 `zone`**：槽位从 Asia/Shanghai 的实例转到 UTC 的实例时，
 新的持有者会再次写出最近八小时的本地时间，可能重复其中的 ID。这一点没有任何检查。不设置 `zone` 时文本取决于每台主机的系统时区，因此请设置它。
 
 出路是改用固定偏移量，而选哪一个很重要：取**该时区一年中最大的偏移量**，即夏令时的偏移量，如 Europe/Berlin 用 `"+02:00"`，America/New_York 用

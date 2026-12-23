@@ -135,7 +135,7 @@ America/New_York, ids issued at 05:14:35.606Z and 06:14:35.606Z on 1 November 20
 
 | Where | What happens in a zone that will set its clocks back |
 |---|---|
-| `cosid80` with `friendly` | the text is the id, so the runtime does not start; the message names the zone and the offset to use |
+| `cosid80` with `friendly` | the text is the id, so the runtime does not start; the message names the zone and the fixed offset for hosts in it |
 | `snowflake` with `friendly` | it starts, since the numeric id is unique, and logs a warning. The text is not unique, so do not use it as a key: a `String` field with `@CosId`, Activiti, Flowable, Axon and the string ids of cosid-server keep only the text |
 | `Friendly.of`, `PartsCodec.friendly`, `@AsString(codec = Codec.FRIENDLY)`, a codec of your own | not checked: choose the zone yourself |
 
@@ -145,7 +145,7 @@ zone does depends on the time zone data of the JDK, and an update can change it
 ([details](../../reference/config/generators.md#the-zone-of-friendly)).
 
 That is checked for one runtime at a time. **Runtimes that share a machine namespace need the same `zone`** for `cosid80`
-with `friendly`: when a slot passes from an instance in Asia/Shanghai to one in UTC, the new holder writes the local times
+with `friendly`, and for a `snowflake` of which you keep only the friendly text: when a slot passes from an instance in Asia/Shanghai to one in UTC, the new holder writes the local times
 of the last eight hours again and can repeat their ids. Nothing checks this. Without `zone` the text depends on the system
 zone of each host, so set it.
 

@@ -56,8 +56,8 @@ import java.util.function.Supplier;
  * {@link RedisStoreProvider} does.
  *
  * <p>A call whose connection drops after the script and before the {@code WAIT} is answered fails too, whatever
- * {@code WAIT} answers: Lettuce replays it on the connection it opens next, and there it covers no write. Whether a
- * replica has the write is unknown.
+ * {@code WAIT} answers: Lettuce replays it on the connection it opens next, and there the answer does not vouch for the
+ * write. Whether a replica has it is unknown.
  *
  * <p>In a cluster with replicas to wait for, the script runs on the connection to the node of its keys, which bypasses
  * Lettuce's routing: a {@code MOVED} or {@code ASK} reply, which Redis gives instead of running the script, is followed
@@ -382,9 +382,11 @@ public final class LettuceRedisScripts implements RedisScripts {
 
     /**
      * Tells whether a connection was lost between the reply of a script and the one of its {@code WAIT}. After a drop
-     * Lettuce connects again and replays what was pending, {@code WAIT} included. {@code WAIT} counts the replicas that
-     * have the writes of its own connection, and the new one wrote nothing: it answers at once, for a write that no
-     * replica may have.
+     * Lettuce connects again and replays what was pending, {@code WAIT} included. {@code WAIT} looks at the offset its own
+     * connection left on the server it is connected to. After a failover that is another server, which may never have had
+     * the write. On the same primary Redis 7.2 and later look at the last write of the connection, and the new one has none:
+     * it is answered at once. Before 7.2 the handshake sets the offset, so there {@code WAIT} still waits for the write; which
+     * of these it was is not to be seen here, so no such answer counts.
      *
      * <p>Lettuce reports the disconnect before it schedules the reconnect, so {@link #lost} knows of it before a replayed
      * {@code WAIT} is answered. A cluster node connection that is closed hands what it buffered to the cluster connection,

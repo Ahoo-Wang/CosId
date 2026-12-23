@@ -18,6 +18,7 @@ import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import me.ahoo.cosid.segment.Range;
 import me.ahoo.cosid.store.Store;
@@ -36,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.testcontainers.DockerClientFactory;
 import org.testcontainers.containers.GenericContainer;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -55,6 +57,7 @@ class ReplicaReconnectTest {
     /** Twice the {@code WAIT} timeout bounds a call; a test that hangs ends here. */
     private static final long LIMIT_SECONDS = 3 * RedisServers.TIMEOUT.toSeconds();
     /** A client blocked in {@code WAIT}, by {@code CLIENT LIST}: an idle one whose last command it was has no flag {@code b}. */
+    private static final Pattern VERSION = Pattern.compile("redis_version:(\\d+)\\.(\\d+)");
     private static final Pattern WAITING = Pattern.compile("(?m)^id=(\\d+) .*\\bflags=\\w*b\\w* .*\\bcmd=wait\\b");
 
     private final RedisServers.Replicated pair = RedisServers.replicated();
@@ -95,27 +98,56 @@ class ReplicaReconnectTest {
         assertThat(lost.getMessage(), containsString("The connection to Redis was lost before WAIT 1 confirmed the write"));
     }
 
-    @Test
-    void aWaitReplayedOnTheSamePrimaryDoesNotAcknowledge() throws Exception {
+    /** Runs {@code step} while the replica is connected but acknowledges nothing. */
+    private void whileTheReplicaIsPaused(Step step) throws Exception {
         var docker = DockerClientFactory.instance().client();
-        try (Store store = RedisServers.open(pair.primary(), Map.of());
-             StatefulRedisConnection<String, String> connection = pair.primary().connect()) {
-            assertEquals(new Range(0, 10), reserve(store));
-            // The replica stays connected and acknowledges nothing.
-            docker.pauseContainerCmd(pair.replicaContainer().getContainerId()).exec();
-            try {
-                // Why the answer cannot count: the server gives it to the WAIT that Lettuce replays, though no replica has the write.
+        docker.pauseContainerCmd(pair.replicaContainer().getContainerId()).exec();
+        try {
+            step.run();
+        } finally {
+            docker.unpauseContainerCmd(pair.replicaContainer().getContainerId()).exec();
+        }
+    }
+
+    @FunctionalInterface
+    private interface Step {
+        void run() throws Exception;
+    }
+
+    // What Lettuce and the server make of a WAIT whose connection drops, without the store: why its answer cannot count. From 7.2 on
+    // WAIT looks at the offset of the last write of its connection. The new connection has none, so the server answers at once that a
+    // replica has the write, which is wrong. Before 7.2 every command sets that offset, the handshake of the new connection too, so
+    // WAIT goes on waiting for the write and times out. (c->woff: call() in server.c from 7.2 on, processCommand() before.)
+    @Test
+    void theAnswerToAReplayedWaitDependsOnTheVersion() throws Exception {
+        try (StatefulRedisConnection<String, String> connection = pair.primary().connect()) {
+            Matcher version = VERSION.matcher(connection.sync().info("server"));
+            assertTrue(version.find());
+            boolean ofTheLastWrite = Integer.parseInt(version.group(1)) * 100 + Integer.parseInt(version.group(2)) >= 702;
+            whileTheReplicaIsPaused(() -> {
                 connection.sync().set("unreplicated", "1");
+                assertThat("the replica is online", connection.sync().info("replication"), containsString("state=online"));
                 RedisFuture<Long> replayed = connection.async().waitForReplication(1, RedisServers.TIMEOUT.toMillis());
                 cutAtWait();
-                assertEquals(1L, replayed.get(LIMIT_SECONDS, TimeUnit.SECONDS));
+                long cut = System.nanoTime();
+                long replicas = replayed.get(LIMIT_SECONDS, TimeUnit.SECONDS);
+                Duration took = Duration.ofNanos(System.nanoTime() - cut);
+                String answer = version.group() + " answered " + replicas + " after " + took;
+                assertEquals(ofTheLastWrite ? 1 : 0, replicas, answer);
+                assertEquals(ofTheLastWrite, took.compareTo(RedisServers.TIMEOUT.dividedBy(2)) < 0, answer);
+            });
+        }
+    }
 
+    @Test
+    void aWaitReplayedOnTheSamePrimaryDoesNotAcknowledge() throws Exception {
+        try (Store store = RedisServers.open(pair.primary(), Map.of())) {
+            assertEquals(new Range(0, 10), reserve(store));
+            whileTheReplicaIsPaused(() -> {
                 Future<Range> reserved = caller.submit(() -> reserve(store));
                 cutAtWait();
                 assertLost(reserved);
-            } finally {
-                docker.unpauseContainerCmd(pair.replicaContainer().getContainerId()).exec();
-            }
+            });
             assertEquals(new Range(20, 30), reserve(store), "the lost range is a gap");
         }
     }

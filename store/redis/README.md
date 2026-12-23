@@ -46,8 +46,10 @@ routes and redirects as usual). A retried acquire that finds its own lease write
 covers the lease it hands out.
 
 When the connection is lost after the script ran and before `WAIT` is answered, the call fails with
-`RedisStoreException`. Lettuce reconnects and sends the `WAIT` again, but the new connection wrote nothing: the answer
-there does not cover the write, and it does not count. A `RedisScripts` of the application must keep to the same rule. A
+`RedisStoreException`. Lettuce reconnects and sends the `WAIT` again, but the answer there does not vouch for the write,
+and it does not count: after a failover it comes from another server, which may never have had the write, and since Redis
+7.2 the same primary answers at once too, as the new connection wrote nothing (before 7.2 it still waits for the write). A
+`RedisScripts` of the application must keep to the same rule. A
 connection lost before the script was answered, such as an idle one that something in between dropped, normally does not
 fail the call: Lettuce sends the script again, and its `WAIT` follows on that new connection. The connections of a
 Lettuce `MultiDbClient` move to another database without telling, so a store does not open on one unless `wait` resolves

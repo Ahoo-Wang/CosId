@@ -39,7 +39,7 @@ import java.util.concurrent.TimeUnit;
  * pending, fail over to a replica without the last writes, keep a client out. It is a primary with one replica, and
  * runs the reserve and the acquire script, told apart by their number of keys.
  *
- * <p>{@code WAIT} counts as Redis does: a replica counts once it has the last write <em>of the asking connection</em>, so
+ * <p>{@code WAIT} counts as Redis 7.2 and later do: a replica counts once it has the last write <em>of the asking connection</em>, so
  * a connection that wrote nothing gets its answer at once. A replica that is behind is not waited for: the answer is
  * the one of a {@code WAIT} that timed out.
  */

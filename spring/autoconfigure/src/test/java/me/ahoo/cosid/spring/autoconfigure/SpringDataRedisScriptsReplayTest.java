@@ -215,7 +215,7 @@ class SpringDataRedisScriptsReplayTest {
     }
 
     /**
-     * A primary (RESP2) with a replica that follows it. As in Redis, {@code WAIT} counts the replicas that have
+     * A primary (RESP2) with a replica that follows it. As in Redis 7.2 and later, {@code WAIT} counts the replicas that have
      * the writes of its own connection: a connection that wrote nothing is answered at once.
      */
     private static final class FakePrimary implements AutoCloseable {

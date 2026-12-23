@@ -51,7 +51,7 @@ import java.util.function.Consumer;
  * {@code WAIT}, so a cluster factory needs {@code wait: off}. The factory's own command timeout bounds each command;
  * the store timeout bounds {@code WAIT}.
  *
- * <p>Lettuce replays a pending {@code WAIT} on the connection it opens after a drop, where it covers no write. So a call
+ * <p>Lettuce replays a pending {@code WAIT} on the connection it opens after a drop, where its answer does not vouch for the write. So a call
  * with a {@code WAIT} on a Lettuce connection fails when the connection was lost before the answer. With a
  * {@code LettuceConnectionFactory}, a static master/replica one included, every connection of its client is watched: a
  * drop of any of them during the call fails it. With another factory the {@code LettuceConnection} itself is. A connection

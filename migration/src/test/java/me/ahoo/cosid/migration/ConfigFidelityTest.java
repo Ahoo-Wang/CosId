@@ -18,6 +18,7 @@ import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -31,11 +32,15 @@ import me.ahoo.cosid.migration.config.Legacy4x;
 import me.ahoo.cosid.runtime.CodecSpec;
 import me.ahoo.cosid.runtime.GeneratorSpec;
 import me.ahoo.cosid.runtime.GroupedCodecSpec;
+import me.ahoo.cosid.runtime.PartsCodecSpec;
 import me.ahoo.cosid.runtime.RuntimeOptions;
 import me.ahoo.cosid.runtime.RuntimeSpec;
+import me.ahoo.cosid.segment.Period;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -44,10 +49,13 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -142,14 +150,70 @@ class ConfigFidelityTest {
         assertThat(((GeneratorSpec.PeriodicSegment) spec.generators().get("monthly")).codec(),
             is(new GroupedCodecSpec.FormattedDatePrefix("yyyyMMM", "-", List.of())));
         assertThat(conversion.report(), hasItem(allOf(containsString("monthly.group.pattern = yyyyMMM"), containsString("5.0 writes them in the root locale"))));
-        // A pattern that does not tell the day cannot write the 5.0 keys: the text takes the preset, as the report says.
-        assertThat(((GeneratorSpec.PeriodicSegment) spec.generators().get("bill")).codec(),
-            is(new GroupedCodecSpec.DatePrefix("-", List.of(), List.of(new CodecSpec.Prefix("B-")))));
-        assertThat(conversion.report(), hasItem(allOf(containsString("bill.group.pattern = yyMM: 5.0 period keys are yyyyMMdd; plan reformats the 4.x keys;"),
-            containsString("does not tell a whole YEAR_MONTH_DAY period"), containsString("so grouped string ids now carry the yyyyMMdd prefix"))));
+        // A pattern that does not tell the day counts per month in 4.x, and the text is the one it wrote.
+        GeneratorSpec.PeriodicSegment bill = (GeneratorSpec.PeriodicSegment) spec.generators().get("bill");
+        assertThat(bill.period(), is(Period.YEAR_MONTH));
+        assertThat(bill.codec(), is(new GroupedCodecSpec.FormattedDatePrefix("yyMM", "-", List.of(), List.of(new CodecSpec.Prefix("B-")))));
+        assertThat(conversion.report(), hasItem(containsString("bill.group.pattern = yyMM: coarser than group.by = year_month_day, and 4.x counts once per"
+            + " key the pattern writes; written as period YEAR_MONTH")));
+        assertThat(conversion.report(), hasItem(containsString("bill.group.pattern = yyMM: 5.0 period keys are yyyyMM; plan reformats the 4.x keys,"
+            + " and the period item keeps writing them as yyMM")));
+        assertThat(conversion.report(), not(hasItem(allOf(containsString("trade_order"), containsString("coarser")))));
     }
 
-    // DELTA-01: empty group.pattern falls back to the preset; whitespace-padded group.pattern is kept verbatim.
+    // The period is what the 4.x group key changes with, which is the pattern's to say, not group.by's.
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+        "year_month_day | yyyyMMdd | YEAR_MONTH_DAY", "year_month_day | yy-M-d | YEAR_MONTH_DAY", "year_month_day | yyyy-DDD | YEAR_MONTH_DAY",
+        "year_month_day | yyyyMMddEEE | YEAR_MONTH_DAY", "year_month_day | yyyyMMdde | YEAR_MONTH_DAY",
+        "year_month_day | yyyyMM | YEAR_MONTH", "year_month_day | MMM yyyy | YEAR_MONTH",
+        "year_month_day | yyyy'-MM-dd' | YEAR", "year_month_day | yyyy | YEAR", "year_month | yyMM | YEAR_MONTH", "year_month | yy | YEAR",
+        "year | yyyy | YEAR",
+        // Without the year, by the week, the quarter or the week's year, or no date at all.
+        "year_month_day | MMdd | -", "year_month_day | dd | -", "year_month | MM | -", "year_month_day | yyyyww | -", "year_month_day | yyyyMMW | -",
+        "year_month | yyyyQQ | -", "year_month_day | YYYYMMdd | -", "year | 'v1' | -", "year | '' | -",
+        // Another day in a locale whose weeks begin on another day, or with another first one; a letter that several months have.
+        "year_month_day | YYYY-'W'ww-e | -", "year_month_day | YYYY-'W'ww-EEE | -", "year_month_day | yyyyMMWe | -", "year_month | yyyyMMMMM | -",
+        // Finer than group.by, or no pattern: 4.x does not start.
+        "year | yyyyMM | -", "year_month | yyyyMMdd | -", "year_month_day | yyyyMMddHH | -", "year_month_day | yyyyb | -"})
+    void thePeriodIsTheOneThePatternCounts(String by, String pattern, String period) {
+        String key = "cosid.segment.provider.order";
+        // The quotes of the pattern are doubled in a single quoted YAML text.
+        ConfigConverter.Conversion conversion = convert("""
+            cosid:
+              segment:
+                enabled: true
+                share: { enabled: false }
+                provider:
+                  order: { group: { by: %s, pattern: '%s' } }
+            """.formatted(by, "''".equals(pattern) ? "" : pattern.replace("'", "''")));
+        if ("-".equals(period)) {
+            assertThat(conversion.problems(), hasItem(containsString(key + ".group.pattern = ")));
+        } else {
+            assertThat(conversion.problems(), empty());
+            assertThat(((Map<?, ?>) generators(conversion).get("order")).get("period"), is(period));
+            assertThat(conversion.report().stream().anyMatch(line -> line.contains("coarser than group.by")), is(!period.equalsIgnoreCase(by)));
+        }
+    }
+
+    // The week's year taken for the calendar's counts per day all the same: read as yyyyMMdd, every key stands for one day.
+    @Test
+    void aWeekYearBesideTheDateHasAWayOut() {
+        String yaml = "cosid: { segment: { enabled: true, share: { enabled: false }, provider: { order: { group: { by: year_month_day, pattern: %s } } } } }\n";
+        assertThat(convert(yaml.formatted("YYYYMMdd")).problems(), hasItem(allOf(containsString("order.group.pattern = YYYYMMdd"),
+            containsString("Write yyyyMMdd in a copy of the file and give that copy to plan, apply and config"))));
+        assertThat(convert(yaml.formatted("YYYYww")).problems(), hasItem(containsString("write its generator by hand")));
+        KeyMapper mapper = new KeyMapper("app", Map.of(), Map.of("order", "yyyyMMdd"));
+        for (Locale locale : List.of(Locale.ROOT, Locale.US, Locale.UK)) {
+            DateTimeFormatter written = DateTimeFormatter.ofPattern("YYYYMMdd", locale);
+            for (LocalDate day = LocalDate.of(2019, 12, 1); day.getYear() < 2032; day = day.plusDays(1)) {
+                assertThat(mapper.map("order@" + written.format(day)).targetKey(), is("app/order/" + written.format(day)));
+            }
+        }
+    }
+
+    // DELTA-01: an empty group.pattern writes one key for all time in 4.x, which no period of 5.0 counts, and does
+    // not reach the text; a whitespace-padded group.pattern is kept verbatim.
     @Test
     void emptyAndWhitespaceGroupPatternsFollowLegacy4x() throws IOException {
         String yaml = """
@@ -170,6 +234,8 @@ class ConfigFidelityTest {
         assertThat(((GeneratorSpec.PeriodicSegment) spec.generators().get("empty_pat")).codec(),
             is(new GroupedCodecSpec.DatePrefix("-", List.of())));
         assertThat(conversion.report(), not(hasItem(containsString("empty_pat.group.pattern"))));
+        assertThat(conversion.problems(), hasSize(1));
+        assertThat(conversion.problems().getFirst(), containsString("empty_pat.group.pattern =  (group.by = year_month_day): 4.x counts once per key"));
         assertThat(((GeneratorSpec.PeriodicSegment) spec.generators().get("spaced_pat")).codec(),
             is(new GroupedCodecSpec.FormattedDatePrefix(" yyMMdd ", "-", List.of())));
         assertThat(conversion.report(), hasItem(containsString("spaced_pat.group.pattern =  yyMMdd ")));
@@ -192,6 +258,7 @@ class ConfigFidelityTest {
         assertThat(((GeneratorSpec.PeriodicSegment) propSpec.generators().get("empty_prop")).codec(),
             is(new GroupedCodecSpec.DatePrefix("-", List.of())));
         assertThat(propConversion.report(), not(hasItem(containsString("empty_prop.group.pattern"))));
+        assertThat(propConversion.problems(), hasItem(containsString("empty_prop.group.pattern")));
         assertThat(((GeneratorSpec.PeriodicSegment) propSpec.generators().get("spaced_prop")).codec(),
             is(new GroupedCodecSpec.FormattedDatePrefix(" yyMMdd ", "-", List.of())));
     }
@@ -357,6 +424,21 @@ class ConfigFidelityTest {
         assertThat(spec(convert(yaml.formatted("transaction"))).stores().get("jdbc").options(), is(Map.of("fetchPlan", "transaction")));
         assertThat(spec(convert("cosid:\n  segment:\n    enabled: true\n    distributor: { type: jdbc }\n")).stores().get("jdbc").options(), is(Map.of()));
         assertThat(convert(yaml.formatted("lazy")).report(), hasItem(containsString("fetch-plan = lazy: not a 4.x fetch plan")));
+    }
+
+    // The runtime refuses a cosid80 whose friendly text can repeat when the clocks go back; config does not write one.
+    @Test
+    void aFriendlyCosIdGeneratorStartsWhateverItsZone() throws IOException {
+        for (String zone : List.of("Europe/Berlin", "America/New_York", "Australia/Sydney", "Asia/Shanghai", "UTC")) {
+            RuntimeSpec spec = spec(convert("""
+                cosid:
+                  namespace: app
+                  machine: { enabled: true, distributor: { type: manual, manual: { machine-id: 1 } } }
+                  generator: { enabled: true, type: friendly, zone-id: %s }
+                """.formatted(zone)));
+            PartsCodecSpec.Friendly friendly = (PartsCodecSpec.Friendly) ((GeneratorSpec.CosId80) spec.generators().get("cosid")).codec();
+            assertThat(zone, friendly.zone().getRules().isFixedOffset(), is(!"Asia/Shanghai".equals(zone)));
+        }
     }
 
     // #1473: a CosIdGenerator whose bits fit a long has no 5.0 cosid80; config refuses it before writing.

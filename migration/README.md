@@ -35,6 +35,8 @@ timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allo
    ```
    Read the report: every key with its new key and value, `NOT MIGRATED` keys and why, the W estimate, the layout checks
    and the warnings. Fix what it asks for (`--rename`, `--group-pattern`, `--slot-bits`, `--tolerance`) and plan again.
+   A file with documents for some Spring profiles needs `--profile`, here and on `apply` and `config`:
+   [profiles](#profiles).
    A segment in a namespace of its own needs a decision before `apply`:
    [a counter several services share](#a-segment-counter-several-services-share).
    Passwords: `--from-option password=...` / `--to-option password=...` or `COSID_MIGRATION_FROM_PASSWORD` /
@@ -55,7 +57,8 @@ timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allo
    java -jar cosid-migration.jar config --input application.yaml --result apply-result.json --output application-5.yaml --zone Asia/Shanghai
    ```
    Everything it could not convert as is sits as comments at the top of the output: review them. A static slot gets
-   `not-before: W`.
+   `not-before: W`. `--zone` is the time zone the 4.x servers ran in, for what the configuration names no zone for: grouped
+   segments, friendly text. By default it is the zone of the machine `config` runs on, which the report says.
 6. **Start 5.0.** The first time-based id waits until the clock passes W, at most about `sourceSkew`.
 7. Later, as an offline maintenance step **with every 5.0 instance stopped** (a store must never see a key's node
    deleted while it uses the key), physically remove sealed period keys of past periods (D23):
@@ -66,7 +69,10 @@ timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allo
 the seal (`--no-seal-source`) 4.x would issue again what 5.0 issued from `lastMaxId + 1`**: before starting 4.x, move
 each migrated 4.x value above everything 5.0 reserved on the key (add the seal gap by hand; the commands per backend
 are in the migration guide, "Rollback"). For time-based ids, wait until the last 5.0 ceiling has passed (the lease
-`ttl` plus `tolerance`, 31s by default) before starting 4.x again.
+`ttl` plus `tolerance`, 31s by default) before starting 4.x again. Where a friendly CosIdGenerator ran in 5.0 with a fixed
+offset in place of its zone, as `config` writes it, set `cosid.generator.zone-id` of 4.x to that offset too (`"+02:00"` in
+YAML, without the quotes in `.properties`): in its own zone 4.x is behind the texts 5.0 wrote whenever that zone is at a
+smaller offset (by an hour in winter, for most), and would write them again. Or wait that difference in addition.
 
 **A forgotten 4.x instance** after `apply --observe 0`: the seal keeps its new ranges `2^40` above 5.0's, and `verify`
 reports the segment as grown. It cannot keep its time-based ids apart, which is what the quiet period is for.
@@ -92,9 +98,10 @@ seal that a failed run had made moves the first 5.0 id of its segment up by the 
 waited for. In a cluster the write and its `WAIT` go over the connection to the primary of the key's slot.
 
 Key mapping (09 §4.1): `{ns}.{name}` → `{ns}/{name}`; grouped `{ns}.{name}@{groupKey}` → `{ns}/{name}/{period}`, every
-period, past ones included. A group key must be a 5.0 preset (`yyyy`, `yyyyMM`, `yyyyMMdd`), or its 4.x pattern is named
-(`group.pattern` of `--layout-config`, or `--group-pattern name=yyyy-MM-dd`) and the key is reformatted to the preset of
-the granularity it holds (quoted text such as `yyyy'-period'` is no field). 4.x formatted the text of a pattern, such as
+period, past ones included. A group key must be a 5.0 preset (`yyyy`, `yyyyMM`, `yyyyMMdd`) of a year from 2013 to 2099
+(`2612` is December 2026 in `yyMM`, not the year 2612; no `yyMM`, `yyMMdd` or `yyMMddHH` key reads as a preset of those
+years), or its 4.x pattern is named (`group.pattern` of `--layout-config`, or `--group-pattern name=yyyy-MM-dd`), whatever
+the year, and the key is reformatted to the preset of the granularity it holds (quoted text such as `yyyy'-period'` is no field). 4.x formatted the text of a pattern, such as
 `MMM`, in its JVM's default format locale: name it with `--group-locale fr-FR` (the root locale by default); plan records
 it, and apply reads the keys in it too. The 4.x share `__share__` becomes `default` (`segment-share` when the 4.x snowflake share is also
 enabled; `--rename` overrides). 5.0 generator names cannot contain `/`. Keys that do not map are listed, never migrated.
@@ -134,6 +141,7 @@ enabled; `--rename` overrides). 5.0 generator names cannot contain `/`. Keys tha
 | `machineTarget` | where the slots went when not in `target` (`--machine-to`) |
 | `generatorNamespace`, `machineNamespaces` | as in the plan, as `apply` found them prepared: `config` writes `cosid.machines.<machine>` from them |
 | `confirmedExclusive[]` | the 4.x namespaces of `--confirm-exclusive`: `config` converts their segments on it; missing in results before 5.1.2, whose `apply` did not ask |
+| `layouts` | 5.0 generator → the 4.x layout that `apply`, or else `plan`, checked (M3): `config` refuses another one; missing in results before 5.1.2 |
 | `warnings[]` | everything else to read |
 
 ## Commands
@@ -142,13 +150,14 @@ enabled; `--rename` overrides). 5.0 generator names cannot contain `/`. Keys tha
 plan    --from <4.x> --to <5.0> --namespace <ns> [--output plan.json] [--layout-config <4.x yaml|properties>]
         [--machine-from <4.x machine store>] [--machine-to <5.0 slot store>]
         [--target-config <5.0 yaml>] [--slot-bits 10] [--tolerance 1s] [--source-skew 10s]
-        [--rename old=new]... [--group-pattern generator=pattern]... [--group-locale tag] [--from-option k=v]... [--to-option k=v]...
+        [--rename old=new]... [--group-pattern generator=pattern]... [--group-locale tag] [--profile <name>]...
+        [--from-option k=v]... [--to-option k=v]...
 apply   --plan plan.json --confirm-stopped [--observe 2m] [--gap 0] [--source-skew 10s] [--no-seal-source]
         [--seal-gap 1099511627776] [--result apply-result.json] [--layout-config ..] [--target-config ..]
-        [--allow-unmigrated <4.x key>]... [--confirm-exclusive <4.x namespace>]... [options]
+        [--allow-unmigrated <4.x key>]... [--confirm-exclusive <4.x namespace>]... [--profile <name>]... [options]
 verify  --plan plan.json --result apply-result.json [options]
 config  --input application.yaml --result apply-result.json --output application-5.yaml [--zone <zone>] [--allow-new <generator>]...
-        [--confirm-exclusive <4.x namespace>]...
+        [--confirm-exclusive <4.x namespace>]... [--profile <name>]...
 purge   --to <5.0> --namespace <ns> --before <period> (--confirm-stopped | --dry-run) [--to-option k=v]...
 ```
 
@@ -194,8 +203,28 @@ What keeps a plausible configuration from issuing 4.x ids again (pre-RC review):
   `cosid.machine.distributor.type` with `--from` or `--machine-from`; when 4.x kept them apart it also wants
   `--machine-to`, the 5.0 store of `cosid.machine.leased` that gets the slots.
 - **`config` continues the migrated keys.** It names the generators as the plan did (`--rename`, the share) and fails
-  unless each segment or periodic segment generator has its key in `apply-result.json`; a generator 4.x never issued
-  from is named with `--allow-new`. The slot `bits` and `tolerance` come from the result.
+  unless each segment or periodic segment generator has its key in `apply-result.json`, a periodic one a key of its own
+  period (4, 6 or 8 digits); a generator 4.x never issued from is named with `--allow-new`. Keys of its name but of another
+  period say that their pattern was read wrongly: plan and apply again. `verify` reports a key that this version reads
+  otherwise than the result has it, as a `yyMM` key that a tool before 5.1.2 took for a year. The slot `bits` and
+  `tolerance` come from the result, and so do the layouts `config` compares with: it refuses a configuration with another
+  epoch or other bits than `plan` and `apply` checked, such as one read with other profiles.
+- **The period is the pattern's.** 4.x counts once per group key, so `group.by: year_month_day` with the pattern `yyyyMM`
+  counts per month: `config` writes `period: YEAR_MONTH`, the report says so, and the text ids stay as 4.x wrote them. A
+  pattern whose keys do not change just when the year, the month or the day does (no year in it, weeks, quarters, no date
+  field at all), or whose keys mean another day or month in another locale (`YYYY-'W'ww-e`, since weeks begin on Sunday or
+  Monday; `yyyyMMMMM`, the first letter of the month), or one finer than `group.by`, which 4.x cannot write, has no 5.0
+  period: `config` writes nothing, `plan` warns. Neither has `YYYYMMdd`, the week's year taken for the calendar's, but
+  `yyyyMMdd` in a copy of the file, given to `plan`, `apply` and `config`, goes on after every key 4.x wrote; not in the week
+  of New Year, while 4.x writes the other year.
+- **Friendly text of a zone that sets its clocks back.** It has no offset, so two ids can get the same text in the hour
+  that comes twice. The text is all a CosIdGenerator id is, and 5.0 refuses to start with such a zone: `config` writes the
+  largest offset the zone has from now on (`Europe/Berlin` becomes `+02:00`, `America/New_York` `-04:00`) and reports it.
+  Local digits then only move forward at the switch, so no new text is one 4.x wrote; with UTC for a zone east of it they
+  would move back. So they do in the wrong zone: without `cosid.generator.zone-id` 4.x wrote in the zone of its servers, and
+  the report names the one `config` took for it (`--zone`). In winter the text shows a time ahead of the wall clock, and a
+  4.x text written in winter decodes to one as much too early. A snowflake keeps its zone, since its numeric id is unique,
+  and the report says that texts can repeat. A zone whose clocks never go back again stays.
 - **`config` points at the stores `apply` wrote to** (R2-mig-01): `cosid.stores` takes the type of the result's `target`
   (and `machineTarget`), the JDBC table options, the Mongo `database`, Redis `cluster` and the ZooKeeper connect string,
   never a password; a migration to another type is reported, with the client the application then needs. Each
@@ -210,6 +239,37 @@ What keeps a plausible configuration from issuing 4.x ids again (pre-RC review):
 
 `apply` refuses when the 5.0 namespace has a live slot lease (5.0 runs) or other slot parameters, and, given
 `--layout-config`, checks M3 again with the real W.
+
+### Profiles
+
+A configuration file can hold several documents (after `---`, or `#---` / `!---` in `.properties`), and one with
+`spring.config.activate.on-profile` (or the older `spring.profiles`) applies with some profiles only. No file tells which
+profiles production runs with, and a document of another one can carry a static machine id, an epoch or a namespace that
+makes ids repeat. So the operator names them, on `plan`, `apply` and `config` alike, for `--layout-config`,
+`--target-config` and `--input`:
+
+- `--profile <name>`, repeated for each profile that is active in one 4.x process at the same time; `--profile default` when
+  production names none (Spring then takes the `spring.profiles.active` of the file, or else its `spring.profiles.default`,
+  or else the profile `default`). The documents that match are merged in file order, later ones win, as Spring Boot does it:
+  expressions with `!`, `&`, `|` and parentheses, lists, and the `spring.profiles.include` and `spring.profiles.group` of the
+  file count. The report lists the documents merged and left out, and a named profile no document mentions.
+- Deployments that run with different profiles (one with `eu`, one with `us`) are never named together: the last document
+  would win, and all of them would get its static machine id. The report warns when documents of different profiles set a
+  `cosid.*` key to different values. Run `config` once per deployment, with its own `--profile` and `--output`. One `plan`
+  and `apply` serve them all while their namespace, stores, layouts and group patterns are the same.
+- Without `--profile`, a conditional document that sets a `cosid.*` key is refused, with its expression. One that sets none
+  is ignored.
+- `spring.config.activate.on-cloud-platform`, or a placeholder in `on-profile` (`${..}`, or `@..@`, which Maven fills in when
+  it builds the jar), cannot be decided here: such a document is refused when it sets a `cosid.*` key and its profiles do
+  not already leave it out. Pass a copy of the file that keeps the documents that apply in production, without the condition,
+  and leaves out the others. So is a document with `on-cloud-platform` that sets `spring.profiles.*` while others set
+  `cosid.*` keys for some profiles.
+- Nor can a placeholder in the profiles the file itself activates, such as `spring.profiles.active: ${STAGE:prod}`: while a
+  document sets `cosid.*` keys for some profiles, the file is refused. Name the profiles of production instead of
+  `default`. Where it names none, or the placeholder is in `spring.profiles.include` or `spring.profiles.group`, pass a copy
+  of the file with the value written out; for `@..@` that is the file in the built jar.
+- Only the file given is read: neither `application-<profile>.yaml` next to it nor `spring.config.import`. Where those set
+  `cosid.*` keys, write one file with the values production has.
 
 ### A segment counter several services share
 

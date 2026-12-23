@@ -49,13 +49,15 @@ import java.util.Map;
  * @param confirmedExclusive the 4.x namespaces of their own whose segments the operator confirmed no service takes ids
  *                           from but those {@code config} converts with this result ({@code --confirm-exclusive}); null in
  *                           results before 5.1.2, whose apply did not ask
+ * @param layouts            the 4.x layout of each time-based generator that apply, or else the plan, checked (M3), by
+ *                           5.0 name: {@code config} converts no other one; null in results before 5.1.2
  */
 public record ApplyResult(String format, String planSha256, String namespace, StoreLocation source, StoreLocation target, StoreLocation machineTarget,
                           Map<String, String> renames, List<String> allowedUnmigrated, long appliedAt,
                           long sourceMaxTimestamp, long sourceSkewMillis, long w, String notBefore, long gap, boolean sealed, long sealGap,
                           long observedMillis, Plan.Slots slots, List<SegmentResult> segments, List<String> warnings, Plan.Shared shared,
                           Plan.GeneratorNamespace generatorNamespace, Map<String, Plan.GeneratorNamespace> machineNamespaces,
-                          List<String> confirmedExclusive) {
+                          List<String> confirmedExclusive, Map<String, String> layouts) {
     public static final String FORMAT = "cosid-migration-result/1";
 
     /**

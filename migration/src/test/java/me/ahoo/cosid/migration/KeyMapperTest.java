@@ -15,6 +15,7 @@ package me.ahoo.cosid.migration;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -22,6 +23,10 @@ import me.ahoo.cosid.store.StoreKeys;
 
 import org.junit.jupiter.api.Test;
 
+import java.time.LocalDate;
+import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -61,6 +66,58 @@ class KeyMapperTest {
         assertThat(mapper.map("short@2610").targetKey(), is("app/short/202610"));
         assertThat(mapper.map("year2@26").targetKey(), is("app/year2/2026"));
         assertThat(mapper.map("dashed@20261026").mapped(), is(false));
+    }
+
+    // 2612 is December 2026 in yyMM and no year; as [app/order/2612] it is a key 5.0 never opens.
+    @Test
+    void aKeyWithoutAPatternIsAPeriodOnlyInAYearOfCosId() {
+        for (String groupKey : new String[] {"2612", "261211", "26121109", "2012", "2100", "210001", "21000101", "0000"}) {
+            KeyMapper.Mapping mapping = mapper.map("bill@" + groupKey);
+            assertThat(groupKey, mapping.mapped(), is(false));
+            assertThat(mapping.problem(), containsString("; name its 4.x pattern with --group-pattern bill=<pattern>"));
+        }
+        assertThat(mapper.map("bill@2612").problem(), containsString("group key [2612] reads as a period of the year 2612, outside 2013 to 2099"));
+        // A named pattern is taken at its word, whatever the year.
+        assertThat(new KeyMapper("app", Map.of(), Map.of("bill", "yyyy")).map("bill@2612").targetKey(), is("app/bill/2612"));
+        assertThat(new KeyMapper("app", Map.of(), Map.of("bill", "yyyyMMdd")).map("bill@21000101").targetKey(), is("app/bill/21000101"));
+    }
+
+    @Test
+    void noKeyOfATwoDigitYearLooksLikeAPeriod() {
+        List<String> taken = new ArrayList<>();
+        for (int yy = 0; yy <= 99; yy++) {
+            for (int month = 1; month <= 12; month++) {
+                String yyMM = String.format(Locale.ROOT, "%02d%02d", yy, month);
+                addIfTaken(yyMM, taken);
+                for (int day = 1; day <= 31; day++) {
+                    String yyMMdd = yyMM + String.format(Locale.ROOT, "%02d", day);
+                    addIfTaken(yyMMdd, taken);
+                    for (int hour = 0; hour < 24; hour++) {
+                        addIfTaken(yyMMdd + (char) ('0' + hour / 10) + (char) ('0' + hour % 10), taken);
+                    }
+                }
+            }
+        }
+        assertThat(taken, empty());
+    }
+
+    private static void addIfTaken(String groupKey, List<String> taken) {
+        try {
+            KeyMapper.guess(groupKey);
+            taken.add(groupKey);
+        } catch (IllegalArgumentException refused) {
+            // As it should be.
+        }
+    }
+
+    @Test
+    void everyPresetKeyOfThoseYearsIsAPeriod() {
+        for (LocalDate day = LocalDate.of(2013, 1, 1); day.getYear() < 2100; day = day.plusDays(1)) {
+            String key = day.format(DateTimeFormatter.BASIC_ISO_DATE);
+            assertThat(KeyMapper.guess(key)[0], is("YEAR_MONTH_DAY"));
+            assertThat(KeyMapper.guess(key.substring(0, 6))[0], is("YEAR_MONTH"));
+            assertThat(KeyMapper.guess(key.substring(0, 4))[0], is("YEAR"));
+        }
     }
 
     // #1457: the granularity is what the parsed key holds, never a letter inside quoted text.

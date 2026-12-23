@@ -14,11 +14,20 @@
 package me.ahoo.cosid.migration.config;
 
 import me.ahoo.cosid.migration.LayoutCheck;
+import me.ahoo.cosid.segment.Period;
 import me.ahoo.cosid.time.Layout;
 
+import java.time.DateTimeException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.Year;
+import java.time.YearMonth;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.time.temporal.TemporalAccessor;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -46,6 +55,16 @@ public final class Legacy4x {
     /** The 5.0 named machine of the shared {@code cosid.generator.namespace} (D37). */
     public static final String GENERATOR_MACHINE = "generator";
     private static final String SEGMENT_SHARE_KEY = "cosid.segment.share";
+    /** The periods of 5.0, finest first. */
+    private static final List<String> PERIODS = List.of("YEAR_MONTH_DAY", "YEAR_MONTH", "YEAR");
+    /** The days a group pattern is tried on: leap years, and every way a week lies across a new year. */
+    private static final LocalDate FIRST_DAY = LocalDate.of(2020, 1, 1);
+    private static final LocalDate END_DAY = LocalDate.of(2032, 1, 1);
+    /**
+     * The locales a group pattern is tried in, since 4.x wrote the key in its JVM's default one: the one 5.0 and {@code plan}
+     * read it in, and two with the same names of months and days but other weeks (from Sunday, and ISO's from Monday).
+     */
+    private static final List<Locale> LOCALES = List.of(Locale.ROOT, Locale.US, Locale.UK);
     private final FlatConfig config;
 
     public Legacy4x(FlatConfig config) {
@@ -294,7 +313,8 @@ public final class Legacy4x {
     }
 
     /**
-     * The period preset of a grouped segment definition.
+     * The {@code group.by} of a grouped segment definition, as a period preset. 4.x does not count by it but by the group
+     * key: see {@link #countedPeriod(String)}.
      *
      * @param prefix the key prefix of the definition
      * @return {@code YEAR}, {@code YEAR_MONTH} or {@code YEAR_MONTH_DAY}; null when not grouped
@@ -305,6 +325,114 @@ public final class Legacy4x {
             case "YEAR", "YEAR_MONTH", "YEAR_MONTH_DAY" -> by;
             default -> null;
         };
+    }
+
+    /**
+     * The 5.0 period a grouped segment definition counts by: the one that changes exactly when the 4.x group key does,
+     * which is what {@code group.pattern} writes of the date {@code group.by} gives it. {@code by: year_month_day}
+     * with the pattern {@code yyyyMM} counts per month. A key has to mean the same day, month or year in every locale: the
+     * number of a week or of its days ({@code YYYY-'W'ww-e}) does not, nor does a month by its first letter.
+     *
+     * @param prefix the key prefix of the definition
+     * @return {@code YEAR}, {@code YEAR_MONTH} or {@code YEAR_MONTH_DAY}; null when not grouped, or when 5.0 has no such
+     *     period ({@link #groupProblem(String)})
+     */
+    public String countedPeriod(String prefix) {
+        String by = period(prefix);
+        String pattern = config.text(prefix + ".group.pattern");
+        if (by == null || pattern == null) {
+            return by;
+        }
+        try {
+            return countedPeriod(by, pattern, LOCALES);
+        } catch (IllegalArgumentException | DateTimeException unwritable) {
+            return null;
+        }
+    }
+
+    private static String countedPeriod(String by, String pattern, List<Locale> locales) {
+        List<Map<LocalDate, String>> written = new ArrayList<>();
+        for (Locale locale : locales) {
+            DateTimeFormatter formatter = DateTimeFormatter.ofPattern(pattern, locale);
+            Map<LocalDate, String> groupKeys = new LinkedHashMap<>();
+            FIRST_DAY.datesUntil(END_DAY).forEach(day -> groupKeys.put(day, formatter.format(dateOf(by, day))));
+            written.add(groupKeys);
+        }
+        for (String period : PERIODS.subList(PERIODS.indexOf(by), PERIODS.size())) {
+            Map<String, String> periodOfKey = new HashMap<>();
+            boolean same = true;
+            for (Map<LocalDate, String> groupKeys : written) {
+                Map<String, String> keyOfPeriod = new HashMap<>();
+                for (Map.Entry<LocalDate, String> day : groupKeys.entrySet()) {
+                    String name = keyOf(period, day.getKey());
+                    String known = keyOfPeriod.putIfAbsent(name, day.getValue());
+                    String owner = periodOfKey.putIfAbsent(day.getValue(), name);
+                    same &= (known == null || known.equals(day.getValue())) && (owner == null || owner.equals(name));
+                }
+            }
+            if (same) {
+                return period;
+            }
+        }
+        return null;
+    }
+
+    /** What 4.x formats for a day: a {@link Year}, {@link YearMonth} or {@link LocalDate}. */
+    private static TemporalAccessor dateOf(String by, LocalDate day) {
+        return switch (by) {
+            case "YEAR" -> Year.from(day);
+            case "YEAR_MONTH" -> YearMonth.from(day);
+            default -> day;
+        };
+    }
+
+    private static String keyOf(String period, LocalDate day) {
+        Period preset = switch (period) {
+            case "YEAR" -> Period.YEAR;
+            case "YEAR_MONTH" -> Period.YEAR_MONTH;
+            default -> Period.YEAR_MONTH_DAY;
+        };
+        return preset.keyOf(day.atStartOfDay(ZoneOffset.UTC).toInstant(), ZoneOffset.UTC);
+    }
+
+    /**
+     * Why 5.0 has no period that counts as a grouped segment definition did: its pattern leaves out the year, tells a week
+     * or a quarter, or tells no date at all, so that 4.x never began again; or its keys mean another day in another locale;
+     * or it tells more than {@code group.by} has, which 4.x cannot write.
+     *
+     * @param prefix the key prefix of the definition
+     * @return the reason, empty when there is such a period or the definition is not grouped
+     */
+    public Optional<String> groupProblem(String prefix) {
+        String by = period(prefix);
+        if (by == null || countedPeriod(prefix) != null) {
+            return Optional.empty();
+        }
+        String pattern = config.text(prefix + ".group.pattern");
+        String setting = prefix + ".group.pattern = " + pattern + " (group.by = " + config.get(prefix + ".group.by") + "): ";
+        boolean oneLocale;
+        try {
+            oneLocale = countedPeriod(by, pattern, List.of(Locale.ROOT)) != null;
+        } catch (IllegalArgumentException | DateTimeException e) {
+            return Optional.of(setting + "4.x cannot write it, so this generator never ran: " + e.getMessage() + ". Correct the definition or take it out");
+        }
+        if (oneLocale) {
+            return Optional.of(setting + "the same key means another day or month in another locale, by the first day of its weeks or the first letter of its"
+                + " months, and 4.x wrote it in the default locale of its JVM: a count could go to a wrong period, and 5.0 would begin again in the right one"
+                + " and issue its ids again. Take the definition out of the 4.x configuration and write its generator by hand, with initial-offset past every"
+                + " id 4.x issued");
+        }
+        // The week's year taken for the calendar's: read as the latter each key stands for one day or month, and 5.0 goes on after it.
+        String calendar = pattern.replace('Y', 'y');
+        if (!calendar.equals(pattern) && countedPeriod(by, calendar, LOCALES) != null) {
+            return Optional.of(setting + "Y is the year of the week, on some days around New Year another than the calendar's, so 5.0 has no period that"
+                + " counts as 4.x did. Write " + calendar + " in a copy of the file and give that copy to plan, apply and config: 5.0 then goes on after"
+                + " every key 4.x wrote. Do not migrate in the week of New Year, while 4.x writes the other year");
+        }
+        return Optional.of(setting + "4.x counts once per key the pattern writes, and those keys do not change just when the year, the month or the day"
+            + " does, the periods 5.0 has: 5.0 would begin again within a count of 4.x and issue its ids again. Take the definition out of the 4.x"
+            + " configuration and write its generator by hand, with initial-offset past every id 4.x issued: a plain segment for a count that never"
+            + " begins again, or a Period of your own, in code, for one per week or quarter");
     }
 
     /**
@@ -332,6 +460,22 @@ public final class Legacy4x {
             }
         });
         return patterns;
+    }
+
+    /**
+     * The {@link #groupProblem(String)} of each segment kept in one namespace of its own, as {@link #groupPatternsIn(String)}.
+     *
+     * @param namespace the 4.x namespace
+     * @return the reasons
+     */
+    public List<String> groupProblemsIn(String namespace) {
+        List<String> problems = new ArrayList<>();
+        eachSegment((name, prefix) -> {
+            if (ownNamespace(prefix).filter(namespace::equals).isPresent()) {
+                groupProblem(prefix).ifPresent(problems::add);
+            }
+        });
+        return problems;
     }
 
     private Optional<String> groupPattern(String prefix) {

@@ -19,7 +19,7 @@ import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 
 import java.io.IOException;
-import java.io.Reader;
+import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -47,7 +47,8 @@ import java.util.regex.Pattern;
  * dotted name stays one segment, bracketed ({@code provider.[orders.Order]}), so it survives the dot split. Only a
  * bracketed dotted key is a dotted name: a dotted YAML key without brackets under a map binds to no entry at all in
  * Spring's map binding, so it is ignored (see {@link #ignoredDottedKeys()}) instead of inventing a generator.
- * Several YAML documents are merged in order; profiles are not evaluated.
+ * The documents of a file are merged in order, those with a condition only when the named profiles match it
+ * ({@link ConfigDocuments}).
  */
 public final class FlatConfig {
     private static final ObjectMapper YAML = new YAMLMapper(new YAMLFactory());
@@ -55,17 +56,21 @@ public final class FlatConfig {
     /** The names whose misreading makes a counter that services share look like the service's own, found in every spelling. */
     private static final Set<String> ANY_SPELLING = Set.of("namespace", "share");
     private static final Set<String> MAP_PARENTS = Set.of("cosid.segment.provider", "cosid.snowflake.provider", "cosid.generators", "cosid.stores");
+    /** Its entries are profile names, kept as written too, but a dotted one is no mistake there. */
+    private static final String PROFILE_GROUPS = "spring.profiles.group";
     private final Map<String, String> values;
     /** The dotted YAML keys without brackets under a map that were ignored, as written, in order. */
     private final Set<String> ignoredDottedKeys;
+    private final List<String> notes;
 
     FlatConfig(Map<String, String> values) {
-        this(values, Set.of());
+        this(values, Set.of(), List.of());
     }
 
-    FlatConfig(Map<String, String> values, Set<String> ignoredDottedKeys) {
+    FlatConfig(Map<String, String> values, Set<String> ignoredDottedKeys, List<String> notes) {
         this.values = new TreeMap<>(values);
         this.ignoredDottedKeys = Collections.unmodifiableSet(new LinkedHashSet<>(ignoredDottedKeys));
+        this.notes = List.copyOf(notes);
     }
 
     /**
@@ -84,56 +89,75 @@ public final class FlatConfig {
     }
 
     /**
-     * Loads a file: {@code .properties} as properties, anything else as YAML.
+     * Loads a file with no profile named, as {@link #load(Path, List)}.
      *
      * @param file the file
      * @return the configuration
      */
     public static FlatConfig load(Path file) {
-        Map<String, String> values = new TreeMap<>();
-        Set<String> ignoredDottedKeys = new TreeSet<>();
-        try {
-            if (file.toString().endsWith(".properties")) {
-                Properties properties = new Properties();
-                try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-                    properties.load(reader);
-                }
-                for (String name : properties.stringPropertyNames()) {
-                    // As Spring reads it: Properties drops the blanks before a value, the ones after it are part of it.
-                    values.put(canonical(name), properties.getProperty(name));
-                }
-            } else {
-                try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-                    var documents = YAML.readerFor(JsonNode.class).readValues(reader);
-                    while (documents.hasNext()) {
-                        flatten("", (JsonNode) documents.next(), values, ignoredDottedKeys);
-                    }
-                }
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Reading " + file + " failed: " + e.getMessage(), e);
-        }
-        return new FlatConfig(values, ignoredDottedKeys);
+        return load(file, List.of());
     }
 
     /**
-     * Parses YAML text.
+     * Loads a file: {@code .properties} as properties, anything else as YAML.
+     *
+     * @param file     the file
+     * @param profiles the active profiles ({@code --profile}); empty when none was named
+     * @return the documents that apply, merged
+     * @throws me.ahoo.cosid.migration.MigrationAbortedException if it is not known here whether a document that sets a
+     *                                                           {@code cosid} key applies
+     */
+    public static FlatConfig load(Path file, List<String> profiles) {
+        try {
+            String text = Files.readString(file, StandardCharsets.UTF_8);
+            List<ConfigDocuments.Document> documents = file.toString().endsWith(".properties") ? propertiesDocuments(text) : yamlDocuments(text);
+            return ConfigDocuments.merge(String.valueOf(file.getFileName()), documents, profiles);
+        } catch (IOException e) {
+            throw new UncheckedIOException("Reading " + file + " failed: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Parses YAML text with no profile named.
      *
      * @param yaml the text
      * @return the configuration
      */
     public static FlatConfig ofYaml(String yaml) {
-        Map<String, String> values = new TreeMap<>();
-        Set<String> ignoredDottedKeys = new TreeSet<>();
         try {
-            var documents = YAML.readerFor(JsonNode.class).readValues(yaml);
-            while (documents.hasNext()) {
-                flatten("", (JsonNode) documents.next(), values, ignoredDottedKeys);
-            }
+            return ConfigDocuments.merge("the YAML text", yamlDocuments(yaml), List.of());
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
-        return new FlatConfig(values, ignoredDottedKeys);
+    }
+
+    private static List<ConfigDocuments.Document> propertiesDocuments(String text) throws IOException {
+        List<ConfigDocuments.Document> documents = new ArrayList<>();
+        for (String part : ConfigDocuments.splitProperties(text)) {
+            Properties properties = new Properties();
+            properties.load(new StringReader(part));
+            Map<String, String> values = new TreeMap<>();
+            for (String name : properties.stringPropertyNames()) {
+                // As Spring reads it: Properties drops the blanks before a value, the ones after it are part of it.
+                values.put(canonical(name), properties.getProperty(name));
+            }
+            documents.add(new ConfigDocuments.Document(values, Set.of()));
+        }
+        return documents;
+    }
+
+    private static List<ConfigDocuments.Document> yamlDocuments(String text) throws IOException {
+        List<ConfigDocuments.Document> documents = new ArrayList<>();
+        var nodes = YAML.readerFor(JsonNode.class).readValues(text);
+        while (nodes.hasNext()) {
+            Map<String, String> values = new TreeMap<>();
+            Set<String> ignoredDottedKeys = new TreeSet<>();
+            flatten("", (JsonNode) nodes.next(), values, ignoredDottedKeys);
+            if (!values.isEmpty() || !ignoredDottedKeys.isEmpty()) {
+                documents.add(new ConfigDocuments.Document(values, ignoredDottedKeys));
+            }
+        }
+        return documents;
     }
 
     private static void flatten(String prefix, JsonNode node, Map<String, String> values, Set<String> ignoredDottedKeys) {
@@ -199,17 +223,17 @@ public final class FlatConfig {
                         canonical.append('.');
                     }
                     canonical.append(part);
-                } else if (inner.isEmpty() || (inner.chars().allMatch(Character::isDigit) && !MAP_PARENTS.contains(parent))) {
+                } else if (inner.isEmpty() || (inner.chars().allMatch(Character::isDigit) && !keepsNames(parent))) {
                     // A list index, or empty brackets: attached to the previous part, as written.
                     canonical.append(part);
                 } else {
                     if (!canonical.isEmpty()) {
                         canonical.append('.');
                     }
-                    canonical.append(MAP_PARENTS.contains(parent) ? inner : kebab(inner));
+                    canonical.append(keepsNames(parent) ? inner : kebab(inner));
                 }
             } else {
-                String name = MAP_PARENTS.contains(parent) ? part : kebab(part);
+                String name = keepsNames(parent) ? part : kebab(part);
                 if (!canonical.isEmpty()) {
                     canonical.append('.');
                 }
@@ -218,6 +242,10 @@ public final class FlatConfig {
             parent = canonical.toString();
         }
         return canonical.toString();
+    }
+
+    private static boolean keepsNames(String parent) {
+        return MAP_PARENTS.contains(parent) || PROFILE_GROUPS.equals(parent);
     }
 
     /**
@@ -450,5 +478,15 @@ public final class FlatConfig {
      */
     public Set<String> ignoredDottedKeys() {
         return ignoredDottedKeys;
+    }
+
+    /**
+     * Which documents of the file were merged and which were left out, where some have a condition, and the named profiles
+     * no document mentions: for the reports, since every value depends on it.
+     *
+     * @return the lines, empty for a file without conditions
+     */
+    public List<String> notes() {
+        return notes;
     }
 }

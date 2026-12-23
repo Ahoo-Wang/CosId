@@ -104,10 +104,21 @@ public final class Migration {
      *                      sharing it stopped (api-freeze.md §2.7)
      * @param groupLocale   the locale 4.x formatted the group keys in ({@code --group-locale}), the default format locale of
      *                      its JVM, for patterns with text such as {@code MMM}; null for {@link Locale#ROOT}
+     * @param profiles      the active profiles the documents of both configurations are matched with ({@code --profile});
+     *                      empty when none was named
      */
     public record PlanOptions(StoreLocation from, StoreLocation to, StoreLocation machineFrom, StoreLocation machineTo, String namespace,
                               Path layoutConfig, Path targetConfig, Integer slotBits, Duration tolerance, Duration sourceSkew,
-                              Map<String, String> renames, Map<String, String> groupPatterns, Path output, Integer slotOffset, Locale groupLocale) {
+                              Map<String, String> renames, Map<String, String> groupPatterns, Path output, Integer slotOffset, Locale groupLocale,
+                              List<String> profiles) {
+        /** With no profile named. */
+        public PlanOptions(StoreLocation from, StoreLocation to, StoreLocation machineFrom, StoreLocation machineTo, String namespace,
+                           Path layoutConfig, Path targetConfig, Integer slotBits, Duration tolerance, Duration sourceSkew,
+                           Map<String, String> renames, Map<String, String> groupPatterns, Path output, Integer slotOffset, Locale groupLocale) {
+            this(from, to, machineFrom, machineTo, namespace, layoutConfig, targetConfig, slotBits, tolerance, sourceSkew, renames, groupPatterns, output,
+                slotOffset, groupLocale, List.of());
+        }
+
         /** In {@link Locale#ROOT}. */
         public PlanOptions(StoreLocation from, StoreLocation to, StoreLocation machineFrom, StoreLocation machineTo, String namespace,
                            Path layoutConfig, Path targetConfig, Integer slotBits, Duration tolerance, Duration sourceSkew,
@@ -133,7 +144,7 @@ public final class Migration {
             return new PlanOptions(from.checked("--from-option", false), to.checked("--to-option", true),
                 machineFrom == null ? null : machineFrom.checked("--machine-from-option", false),
                 machineTo == null ? null : machineTo.checked("--machine-to-option", true), namespace, layoutConfig, targetConfig, slotBits, tolerance,
-                sourceSkew, renames, groupPatterns, output, slotOffset, groupLocale);
+                sourceSkew, renames, groupPatterns, output, slotOffset, groupLocale, profiles);
         }
 
         /** Without separate machine stores. */
@@ -150,7 +161,8 @@ public final class Migration {
      * @return the plan, also written to {@code given.output()}
      * @throws MigrationAbortedException when the plan would be unsafe: the share without {@code --layout-config}, or
      *                                   4.x stores the locations do not match, or 4.x CosIdGenerator bits 5.0 cannot
-     *                                   keep, or a slot offset of a shared namespace that does not fit
+     *                                   keep, or a slot offset of a shared namespace that does not fit, or a configuration
+     *                                   whose documents depend on profiles nobody named
      */
     public Plan plan(PlanOptions given) {
         if (given.tolerance().isNegative()) {
@@ -166,7 +178,9 @@ public final class Migration {
             throw new MigrationAbortedException("--namespace: " + problem + "; 5.0 cannot use it");
         });
         List<String> warnings = new ArrayList<>();
-        Legacy4x legacy = options.layoutConfig() == null ? null : new Legacy4x(FlatConfig.load(options.layoutConfig()));
+        Legacy4x legacy = options.layoutConfig() == null ? null : new Legacy4x(FlatConfig.load(options.layoutConfig(), options.profiles()));
+        final FlatConfig targetConfig = targetConfig(legacy, options.targetConfig(), options.profiles());
+        addNotes(legacy, targetConfig, warnings);
         // The plan of a namespace of its own itself (api-freeze.md §2.7): the shared one of the CosIdGenerator or a snowflake's
         // (R2-parity-01), machine records only.
         Map<String, Legacy4x.MachineNamespace> machineNamespaces = legacy == null ? Map.of() : legacy.machineNamespaces();
@@ -179,10 +193,13 @@ public final class Migration {
             legacy.cosidLayoutProblem().ifPresent(reason -> {
                 throw new MigrationAbortedException(reason);
             });
+            // config refuses the patterns with a problem; said here, before apply seals anything.
             if (sharedPlan) {
                 // Migrated at once, the segments kept there go along: their group keys read with the patterns of their definitions.
                 groupPatterns.putAll(legacy.groupPatternsIn(options.namespace()));
+                warnings.addAll(legacy.groupProblemsIn(options.namespace()));
             } else {
+                legacy.segments().values().forEach(prefix -> legacy.groupProblem(prefix).ifPresent(warnings::add));
                 renames.putAll(legacy.renames());
                 groupPatterns.putAll(legacy.groupPatterns());
                 legacy.extraNamespaces().forEach((ns, names) -> extraNamespaces.put(ns, List.copyOf(names)));
@@ -333,7 +350,7 @@ public final class Migration {
         }
         long clock = estimated ? Math.max(storesNow.orElse(0), System.currentTimeMillis()) : storesNow.getAsLong();
         long w = floorW(clock, snapshot.maxTimestamp(), sourceSkew);
-        List<LayoutCheck> layouts = layouts(legacy, options.targetConfig(), w);
+        List<LayoutCheck> layouts = layouts(legacy, targetConfig, w);
         if (legacy == null) {
             warnings.add("no --layout-config: layouts are not validated (M3), namespaces of their own and separate machine stores are not"
                 + " checked, group patterns default to the 5.0 presets");
@@ -686,12 +703,27 @@ public final class Migration {
         return Math.max(targetNow, maxTimestamp + STATE_LAG_MILLIS) + sourceSkew;
     }
 
-    static List<LayoutCheck> layouts(Legacy4x legacy, Path targetConfig, long w) {
+    /** The 5.0 configuration of {@code --target-config}, read only when there is a 4.x one to compare it with; null otherwise. */
+    private static FlatConfig targetConfig(Legacy4x legacy, Path file, List<String> profiles) {
+        return legacy == null || file == null ? null : FlatConfig.load(file, profiles);
+    }
+
+    /** The documents the configurations were read from: every check rests on them. */
+    private static void addNotes(Legacy4x legacy, FlatConfig targetConfig, List<String> warnings) {
+        if (legacy != null) {
+            warnings.addAll(legacy.config().notes());
+        }
+        if (targetConfig != null) {
+            targetConfig.notes().stream().filter(note -> !warnings.contains(note)).forEach(warnings::add);
+        }
+    }
+
+    static List<LayoutCheck> layouts(Legacy4x legacy, FlatConfig targetConfig, long w) {
         if (legacy == null) {
             return List.of();
         }
         Map<String, Layout> converted = ConfigConverter.targetLayouts(legacy);
-        Map<String, Layout> target = targetConfig == null ? converted : ConfigConverter.layoutsOf5(FlatConfig.load(targetConfig));
+        Map<String, Layout> target = targetConfig == null ? converted : ConfigConverter.layoutsOf5(targetConfig);
         List<LayoutCheck> checks = new ArrayList<>();
         legacy.layouts().forEach((name, old) -> {
             Layout neu = target.get(name);
@@ -724,11 +756,21 @@ public final class Migration {
      * @param machineToOptions  options of the 5.0 slot store not kept in the plan
      * @param confirmExclusive  4.x namespaces of their own whose segments no service takes ids from but those {@code config}
      *                          converts with this apply result ({@code --confirm-exclusive}); any other such namespace aborts
+     * @param profiles          the active profiles the documents of both configurations are matched with ({@code --profile})
      */
     public record ApplyOptions(Path plan, boolean confirmStopped, Duration observe, long gap, Duration sourceSkew, boolean sealSource, long sealGap,
                                Path result, Map<String, String> fromOptions, Map<String, String> toOptions, Path layoutConfig, Path targetConfig,
                                Set<String> allowUnmigrated, Map<String, String> machineFromOptions, Map<String, String> machineToOptions,
-                               Set<String> confirmExclusive) {
+                               Set<String> confirmExclusive, List<String> profiles) {
+        /** With no profile named. */
+        public ApplyOptions(Path plan, boolean confirmStopped, Duration observe, long gap, Duration sourceSkew, boolean sealSource, long sealGap,
+                            Path result, Map<String, String> fromOptions, Map<String, String> toOptions, Path layoutConfig, Path targetConfig,
+                            Set<String> allowUnmigrated, Map<String, String> machineFromOptions, Map<String, String> machineToOptions,
+                            Set<String> confirmExclusive) {
+            this(plan, confirmStopped, observe, gap, sourceSkew, sealSource, sealGap, result, fromOptions, toOptions, layoutConfig, targetConfig,
+                allowUnmigrated, machineFromOptions, machineToOptions, confirmExclusive, List.of());
+        }
+
         /** Without keys allowed unmigrated, separate machine stores or namespaces confirmed exclusive. */
         public ApplyOptions(Path plan, boolean confirmStopped, Duration observe, long gap, Duration sourceSkew, boolean sealSource, long sealGap,
                             Path result, Map<String, String> fromOptions, Map<String, String> toOptions, Path layoutConfig, Path targetConfig) {
@@ -779,7 +821,8 @@ public final class Migration {
         if (!options.confirmStopped() && !rolling) {
             throw new MigrationAbortedException("apply needs --confirm-stopped: stop every 4.x instance of the namespace first (09 §2)");
         }
-        Legacy4x legacy = options.layoutConfig() == null ? null : new Legacy4x(FlatConfig.load(options.layoutConfig()));
+        Legacy4x legacy = options.layoutConfig() == null ? null : new Legacy4x(FlatConfig.load(options.layoutConfig(), options.profiles()));
+        final FlatConfig targetConfig = targetConfig(legacy, options.targetConfig(), options.profiles());
         if (legacy != null) {
             legacy.cosidLayoutProblem().ifPresent(reason -> {
                 throw new MigrationAbortedException(reason);
@@ -797,6 +840,7 @@ public final class Migration {
             : plan.machineTarget().withOptions(options.machineToOptions()).withEnvironmentPassword("MACHINE_TO").checked("--machine-to-option", true);
         Map<String, List<String>> extra = plan.extraNamespaces() == null ? Map.of() : plan.extraNamespaces();
         List<String> warnings = new ArrayList<>();
+        addNotes(legacy, targetConfig, warnings);
         Map<LegacySnapshot.Key, Plan.SegmentPlan> planned = new LinkedHashMap<>();
         plan.segments().forEach(segment -> planned.put(new LegacySnapshot.Key(segment.sourceNamespace(), segment.sourceName()), segment));
         KeyMapper mapper = mapper(plan);
@@ -862,8 +906,9 @@ public final class Migration {
             long appliedAt = Math.max(Math.max(target.now(), slotTarget.now()), source.now());
             long sourceSkew = options.sourceSkew().toMillis();
             long w = floorW(appliedAt, snapshot.maxTimestamp(), sourceSkew);
+            List<LayoutCheck> checks = plan.layouts();
             if (legacy != null) {
-                List<LayoutCheck> checks = layouts(legacy, options.targetConfig(), w);
+                checks = layouts(legacy, targetConfig, w);
                 if (!checks.stream().allMatch(LayoutCheck::ok)) {
                     throw new MigrationAbortedException("the layout validation (M3) fails at W = " + w + ": " + failed(checks));
                 }
@@ -941,7 +986,7 @@ public final class Migration {
                 plan.machineTarget(), plan.renames(), List.copyOf(new TreeSet<>(options.allowUnmigrated())), appliedAt,
                 snapshot.maxTimestamp(), sourceSkew, w, Instant.ofEpochMilli(w).toString(), options.gap(), options.sealSource(), options.sealGap(),
                 observed, plan.slots(), List.copyOf(results), warnings, plan.shared(), generatorNamespace,
-                machineNamespaces.isEmpty() ? null : machineNamespaces, confirmedExclusive);
+                machineNamespaces.isEmpty() ? null : machineNamespaces, confirmedExclusive, sourceLayouts(checks));
             Json.write(options.result(), result);
             out.println("Applied plan for namespace [" + plan.namespace() + "] at " + Instant.ofEpochMilli(appliedAt) + ": " + results.size()
                 + " key(s), " + slots.slots() + " slot(s) with next floor >= W = " + w + " (" + result.notBefore() + ")");
@@ -951,6 +996,12 @@ public final class Migration {
             warnings.forEach(warning -> out.println("  WARNING " + warning));
             return result;
         }
+    }
+
+    private static Map<String, String> sourceLayouts(List<LayoutCheck> checks) {
+        Map<String, String> layouts = new TreeMap<>();
+        checks.forEach(check -> layouts.put(check.generator(), check.source()));
+        return layouts;
     }
 
     /** The sibling seal-checkpoint path of an {@code apply-result.json}. */
@@ -1060,10 +1111,18 @@ public final class Migration {
              TargetAdmin slotTarget = machineTarget(to, machineTo, target)) {
             LegacySnapshot snapshot = source.read(plan.namespace(), plan.extraNamespaces() == null ? Map.of() : plan.extraNamespaces());
             Set<LegacySnapshot.Key> applied = new HashSet<>();
+            KeyMapper mapper = mapper(plan);
             for (ApplyResult.SegmentResult segment : result.segments()) {
                 checked++;
                 LegacySnapshot.Key key = new LegacySnapshot.Key(segment.sourceNamespace(), segment.sourceName());
                 applied.add(key);
+                // A tool before 5.1.2 took a yyMM key for a year.
+                KeyMapper.Mapping read = mapper.map(segment.sourceName());
+                if (!segment.targetKey().equals(read.targetKey())) {
+                    problems.add("4.x segment [" + key + "] was migrated to [" + segment.targetKey() + "], " + (read.mapped() ? "and is read as ["
+                        + read.targetKey() + "] now" : "but its " + read.problem()) + ". 5.0 would open another key and issue its ids again: stop 5.0,"
+                        + " plan and apply again");
+                }
                 Optional<RangeState> range = target.range(segment.targetKey());
                 if (range.isEmpty()) {
                     problems.add("M1: 5.0 key [" + segment.targetKey() + "] is missing");
@@ -1080,7 +1139,6 @@ public final class Migration {
                 }
             }
             Set<String> allowed = new HashSet<>(result.allowedUnmigrated() == null ? List.of() : result.allowedUnmigrated());
-            KeyMapper mapper = mapper(plan);
             for (LegacySnapshot.Key key : snapshot.segments().keySet()) {
                 if (applied.contains(key) || allowed.contains(key.toString())) {
                     continue;
@@ -1219,13 +1277,21 @@ public final class Migration {
      * @param input  the 4.x configuration
      * @param result {@code apply-result.json}, for {@code not-before}; optional
      * @param output the 5.0 configuration to write
-     * @param zone   the zone of periodic segments where 4.x used the server default; optional
+     * @param zone   the zone of the 4.x servers, for periodic segments and friendly text where 4.x used their default; the
+     *               one of this machine when null
      * @param allowNew segment generators that may have no key in {@code apply-result.json} ({@code --allow-new}): 4.x
      *                 never issued from them
      * @param confirmExclusive 4.x namespaces of their own whose segments no service takes ids from but those converted
      *                 with the same apply result ({@code --confirm-exclusive}), besides those the result records
+     * @param profiles the active profiles the documents of the input are matched with ({@code --profile})
      */
-    public record ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone, Set<String> allowNew, Set<String> confirmExclusive) {
+    public record ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone, Set<String> allowNew, Set<String> confirmExclusive,
+                                List<String> profiles) {
+        /** With no profile named. */
+        public ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone, Set<String> allowNew, Set<String> confirmExclusive) {
+            this(input, result, output, zone, allowNew, confirmExclusive, List.of());
+        }
+
         /** Without namespaces confirmed exclusive but those of the result. */
         public ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone, Set<String> allowNew) {
             this(input, result, output, zone, allowNew, Set.of());
@@ -1247,16 +1313,19 @@ public final class Migration {
      * @throws MigrationAbortedException if a segment generator has no migrated key, or the 4.x CosIdGenerator bits
      *                                   do not fit a 5.0 cosid80 ({@link Legacy4x#cosidLayoutProblem()}), or a segment
      *                                   namespace of its own is confirmed neither in the result nor in the options, or
-     *                                   the key such a segment continues is another 4.x counter's
+     *                                   the key such a segment continues is another 4.x counter's, or a document of the
+     *                                   input depends on profiles nobody named, or the input has another layout than the
+     *                                   one plan and apply checked
      */
     public ConfigConverter.Conversion config(ConfigOptions options) {
         ApplyResult result = options.result() == null ? null : Json.read(options.result(), ApplyResult.class);
-        FlatConfig input = FlatConfig.load(options.input());
+        FlatConfig input = FlatConfig.load(options.input(), options.profiles());
         Legacy4x legacy = new Legacy4x(input);
         legacy.cosidLayoutProblem().ifPresent(reason -> {
             throw new MigrationAbortedException(reason);
         });
         checkConfirmed(options.confirmExclusive(), ownSegments(legacy.namespace(), legacy.extraNamespaces()).keySet());
+        checkLayouts(legacy, result, options);
         ConfigConverter.Conversion conversion = new ConfigConverter(options.zone()).convert(input, result, options.confirmExclusive());
         if (!conversion.problems().isEmpty()) {
             // Not equivalent (#1463): a configuration that would issue other ids or text is not written.
@@ -1264,10 +1333,17 @@ public final class Migration {
         }
         List<String> missing = conversion.unmigratedSegments(result).stream().filter(name -> !options.allowNew().contains(name)).toList();
         if (!missing.isEmpty()) {
+            // Keys of the same name that it does not continue: 4.x did issue from it, and another period was read from its keys.
+            List<String> misread = result == null ? List.of() : result.segments().stream().map(ApplyResult.SegmentResult::targetKey)
+                .filter(key -> missing.stream().anyMatch(name -> key.startsWith(legacy.namespace() + "/" + name + "/"))).distinct().limit(5).toList();
             throw new MigrationAbortedException("segment generators " + missing + " continue no key of "
                 + (result == null ? "an apply result: pass --result apply-result.json" : options.result())
-                + "; a generator that misses its migrated key starts over and issues the 4.x ids again. Name a generator 4.x never"
-                + " issued from with --allow-new <generator>");
+                + " (a periodic one: no key of its own period, yyyy, yyyyMM or yyyyMMdd)"
+                + "; a generator that misses its migrated key starts over and issues the 4.x ids again. " + (misread.isEmpty()
+                ? "Name a generator 4.x never issued from with --allow-new <generator>"
+                : "The result has " + misread + ", which 4.x issued from, read with another pattern than this configuration has: plan and apply again with"
+                    + " it as --layout-config, or with --group-pattern <generator>=<4.x pattern>. Where the 4.x counters are sealed, the ids then go on past"
+                    + " the seal, 2^40 higher by default"));
         }
         // No confirmation covers a counter apply did not read, though 5.0 has a key of its name: that one is another counter's.
         List<String> unread = result == null ? List.of() : unread(legacy, result, options.allowNew());
@@ -1280,6 +1356,25 @@ public final class Migration {
         out.println("Wrote " + options.output() + (conversion.report().isEmpty() ? "" : "; not converted as is:"));
         conversion.report().forEach(line -> out.println("  " + line));
         return conversion;
+    }
+
+    /** Refuses a layout other than the one plan and apply checked, as of the document of another profile: its ids can be 4.x's again. */
+    private static void checkLayouts(Legacy4x legacy, ApplyResult result, ConfigOptions options) {
+        if (result == null || result.layouts() == null) {
+            return;
+        }
+        List<String> others = new ArrayList<>();
+        legacy.layouts().forEach((name, layout) -> {
+            String checked = result.layouts().get(name);
+            if (checked != null && !checked.equals(LayoutCheck.describe(layout))) {
+                others.add(name + " (" + LayoutCheck.describe(layout) + ", checked: " + checked + ")");
+            }
+        });
+        if (!others.isEmpty()) {
+            throw new MigrationAbortedException(options.input() + " has other 4.x layouts than plan and apply checked (M3): " + String.join(", ", others)
+                + ". Name the profiles they were given (--profile). If this is another deployment, with layouts of its own, plan and apply with its"
+                + " configuration as well, into a result of its own");
+        }
     }
 
     /** The 4.x counters of a namespace of their own that an apply result does not have, but those of generators named as new. */

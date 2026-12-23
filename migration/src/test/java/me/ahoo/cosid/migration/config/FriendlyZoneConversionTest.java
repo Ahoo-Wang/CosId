@@ -55,11 +55,13 @@ import java.util.Map;
 
 /**
  * Friendly text in a zone that sets its clocks back: 5.0 refuses it for the CosIdGenerator, whose text is the id, so
- * {@code config} writes a fixed offset in which no text of 4.x comes again.
+ * {@code config} writes a fixed offset in which no text of 4.x comes again. The clock is in 2025 or earlier, so the changes
+ * these tests expect are history, not a forecast of the JDK's time zone data: an update of it dropped the later ones of
+ * Africa/Casablanca, and the zone is then rightly kept.
  */
 class FriendlyZoneConversionTest {
-    private static final Instant WINTER = Instant.parse("2026-12-22T12:00:00Z");
-    private static final Instant SUMMER = Instant.parse("2026-07-01T12:00:00Z");
+    private static final Instant WINTER = Instant.parse("2024-12-22T12:00:00Z");
+    private static final Instant SUMMER = Instant.parse("2024-07-01T12:00:00Z");
 
     @TempDir
     Path dir;
@@ -129,10 +131,10 @@ class FriendlyZoneConversionTest {
 
     // Said in spring, it named the autumn of the year after.
     @ParameterizedTest
-    @CsvSource({"Europe/Berlin,2026-12-22T12:00:00Z,2027-10-31T01:00:00Z", "Europe/Berlin,2027-03-01T00:00:00Z,2027-10-31T01:00:00Z",
-        "Europe/Berlin,2027-07-01T00:00:00Z,2027-10-31T01:00:00Z", "Europe/Berlin,2027-10-31T01:30:00Z,2027-10-31T01:00:00Z",
-        "Europe/Berlin,2027-10-31T02:00:00Z,2028-10-29T01:00:00Z", "America/New_York,2027-03-01T00:00:00Z,2027-11-07T06:00:00Z",
-        "Australia/Sydney,2027-01-01T00:00:00Z,2027-04-03T16:00:00Z", "Australia/Sydney,2027-05-01T00:00:00Z,2028-04-01T16:00:00Z"})
+    @CsvSource({"Europe/Berlin,2024-12-22T12:00:00Z,2025-10-26T01:00:00Z", "Europe/Berlin,2025-03-01T00:00:00Z,2025-10-26T01:00:00Z",
+        "Europe/Berlin,2025-07-01T00:00:00Z,2025-10-26T01:00:00Z", "Europe/Berlin,2025-10-26T01:30:00Z,2025-10-26T01:00:00Z",
+        "Europe/Berlin,2025-10-26T02:00:00Z,2026-10-25T01:00:00Z", "America/New_York,2025-03-01T00:00:00Z,2025-11-02T06:00:00Z",
+        "Australia/Sydney,2025-01-01T00:00:00Z,2025-04-05T16:00:00Z", "Australia/Sydney,2025-05-01T00:00:00Z,2026-04-04T16:00:00Z"})
     void theReportNamesTheNextTimeTheClocksGoBack(String zone, String now, String back) {
         String snowflake = "cosid:\n  namespace: app\n  snowflake: { enabled: true, zone-id: " + zone
             + ", share: { converter: { type: snowflake_friendly } } }\n";
@@ -197,7 +199,7 @@ class FriendlyZoneConversionTest {
                 assertThat(conversion.report(), hasItem(allOf(containsString("the numeric id stays unique"),
                     containsString("the fixed offset " + ("Europe/Berlin".equals(zone) ? "+02:00" : "+11:00") + ", the largest it has, and read texts written"
                         + " before with the old zone: with the new one, some decode to other ids"),
-                    containsString("cosid.snowflake.share.converter: " + zone + " sets its clocks back, next at 2027-"))));
+                    containsString("cosid.snowflake.share.converter: " + zone + " sets its clocks back, next at 2025-"))));
                 assertThat(((GeneratorSpec.Snowflake) bind(conversion).generators().get("default")).codec(),
                     is(List.of(new CodecSpec.Friendly(ZoneId.of(zone), false))));
             }

@@ -42,5 +42,12 @@
 gets its previous slot back (sticky choice). With `preferred-slot` (a StatefulSet ordinal) it asks for that slot first.
 During a surge the extra instances take other free slots.
 
+One change does need coordination: the `zone` of `friendly` text, for a `cosid80` generator or a `snowflake` of which you keep
+only the text. Stop every instance on the old zone before the first one on the new offset starts. An instance on the old zone
+that starts later, or that lost its lease and takes a new slot, can get the slot of a stopped one on the new offset. It then
+repeats ids of the last hour, or of more hours where hosts ran in different zones, unless its zone is at that same offset at
+the time. So no canary on the new offset, and keep the offset in a rollback
+([which offset, and why](../../reference/config/generators.md#the-zone-of-friendly)).
+
 Upgrading from 4.x is not a rolling upgrade: 4.x and 5.0 never share a namespace. Follow the
 [migration guide](../migration/from-4x.md).

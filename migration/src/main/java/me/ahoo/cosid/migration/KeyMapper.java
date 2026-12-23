@@ -31,11 +31,18 @@ import java.util.Optional;
 /**
  * Maps 4.x segment names to 5.0 range keys (09 §4.1): {@code {name}} to {@code {namespace}/{name}}, and a grouped
  * {@code {name}@{groupKey}} to {@code {namespace}/{name}/{period}}. A group key must be a 5.0 period preset
- * ({@code yyyy}, {@code yyyyMM}, {@code yyyyMMdd}), or the operator names the 4.x pattern it was formatted with
- * ({@code --group-pattern name=pattern}, or {@code group.pattern} of {@code --layout-config}), from which it is
- * reformatted to the preset of the same granularity.
+ * ({@code yyyy}, {@code yyyyMM}, {@code yyyyMMdd}) of a year 4.x can have written, or the operator names the 4.x
+ * pattern it was formatted with ({@code --group-pattern name=pattern}, or {@code group.pattern} of
+ * {@code --layout-config}), from which it is reformatted to the preset of the same granularity.
  */
 public final class KeyMapper {
+    /**
+     * The years a group key is taken for a preset in when nobody named its pattern. A key of {@code yyMM},
+     * {@code yyMMdd} or {@code yyMMddHH} never reads as one of them: that takes {@code yy} = 20, and the two digits after
+     * it, the month, would be 13 to 99. Any other {@code yy} gives a year out of the range, as 2612 for December 2026.
+     */
+    private static final int FIRST_YEAR = 2013;
+    private static final int LAST_YEAR = 2099;
     private static final Map<String, Period> PRESETS = Map.of("YEAR", Period.YEAR, "YEAR_MONTH", Period.YEAR_MONTH, "YEAR_MONTH_DAY", Period.YEAR_MONTH_DAY);
     private final String namespace;
     private final Map<String, String> renames;
@@ -60,7 +67,9 @@ public final class KeyMapper {
      * @param renames       4.x name to 5.0 generator name; {@code __share__} maps to {@code default} unless named here
      * @param groupPatterns 5.0 generator name to the 4.x pattern of its group keys
      * @param groupLocale   the locale 4.x formatted the group keys in, its JVM's default format locale, for the text of a
-     *                      pattern such as {@code MMM} ({@code --group-locale}); numbers read alike in every locale
+     *                      pattern such as {@code MMM} ({@code --group-locale}); numbers read alike in every locale, but for
+     *                      those of weeks and their days, whose patterns {@code config} refuses unless the key holds the date
+     *                      itself too ({@link Legacy4x#countedPeriod(String)})
      */
     public KeyMapper(String namespace, Map<String, String> renames, Map<String, String> groupPatterns, Locale groupLocale) {
         this.namespace = Objects.requireNonNull(namespace, "namespace");
@@ -93,7 +102,7 @@ public final class KeyMapper {
         String groupKey = sourceName.substring(at + 1);
         String pattern = groupPatterns.containsKey(generator) ? groupPatterns.get(generator) : groupPatterns.get(base);
         try {
-            String[] period = pattern == null ? preset(groupKey) : reformat(groupKey, pattern, groupLocale);
+            String[] period = pattern == null ? guess(groupKey) : reformat(groupKey, pattern, groupLocale);
             return portable(new Mapping(sourceName, generator, period[0], period[1], namespace + "/" + generator + "/" + period[1], null));
         } catch (IllegalArgumentException | DateTimeException e) {
             if (pattern == null) {
@@ -112,6 +121,21 @@ public final class KeyMapper {
         return StoreKeys.keyProblem("5.0 range key", mapping.targetKey())
             .map(problem -> Mapping.unrecognized(mapping.sourceName(), problem + "; use --rename"))
             .orElse(mapping);
+    }
+
+    /**
+     * The preset of a group key whose pattern nobody named: no key of {@code yyMM}, {@code yyMMdd} or {@code yyMMddHH} has
+     * one. The first weeks of {@code yyyyww} and the quarters of {@code yyyyQQ} still read as months; {@code config} refuses
+     * those patterns.
+     */
+    static String[] guess(String groupKey) {
+        String[] period = preset(groupKey);
+        int year = Integer.parseInt(groupKey.substring(0, 4));
+        if (year < FIRST_YEAR || year > LAST_YEAR) {
+            throw new IllegalArgumentException("reads as a period of the year " + year + ", outside " + FIRST_YEAR + " to " + LAST_YEAR
+                + ": it is more likely written with another pattern, such as yyMM");
+        }
+        return period;
     }
 
     /** The preset whose strict format the group key has: by length, 4, 6 or 8 digits. */

@@ -24,10 +24,14 @@ import java.util.Objects;
  * the time zone is always explicit (03-core-model.md §1). Formats through precomputed field widths into a
  * {@code char[]}, without {@code DateTimeFormatter}.
  *
- * <p>The text holds a local time without its offset. In a zone with daylight saving time, the hour repeated when the
- * clocks go back reads twice: {@link #decode(String)} resolves it to the earlier instant (as {@code ZonedDateTime.of}
- * does, and as 4.x did), so ids of the later pass through that hour do not round-trip. Use UTC or a fixed-offset zone
- * when ids must decode exactly.
+ * <p>The text holds a local time without its offset. In a zone that sets its clocks back, as at the end of daylight
+ * saving time, the repeated hour reads twice, so <b>two different ids can have the same text</b>: ids of one node with
+ * the same sequence, issued an hour apart. {@link #decode(String)} resolves the text to the earlier instant (as
+ * {@code ZonedDateTime.of} does, and as 4.x did), so ids of the later pass through that hour decode to another id. Use a
+ * fixed offset when the text must be unique or decode exactly. For ids already issued in a zone, take the largest offset
+ * of that zone, {@code +02:00} for Europe/Berlin: with a smaller one, such as UTC there, the local time moves back and
+ * new texts can equal those of the last hours. Texts written before the change still need the old zone to decode. The codec
+ * cannot check any of this; only a runtime looks for a zone that sets its clocks back, in the friendly codecs of its spec.
  */
 public final class Friendly implements IdCodec {
     private final Layout layout;
@@ -56,10 +60,10 @@ public final class Friendly implements IdCodec {
     }
 
     /**
-     * A friendly codec.
+     * A friendly codec. Its texts can repeat in a zone that sets its clocks back (see the class).
      *
      * @param layout   the layout of the ids
-     * @param zone     the time zone of the time part
+     * @param zone     the time zone of the time part; a fixed offset when the text must be unique
      * @param padStart whether the node and sequence parts are padded with leading zeros
      * @return the codec
      * @throws IllegalArgumentException if the layout is wider than 63 bits: use {@link PartsCodec#friendly}

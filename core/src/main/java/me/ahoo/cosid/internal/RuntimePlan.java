@@ -15,9 +15,11 @@ package me.ahoo.cosid.internal;
 
 import me.ahoo.cosid.CosIdException;
 import me.ahoo.cosid.IdGenerator;
+import me.ahoo.cosid.runtime.CodecSpec;
 import me.ahoo.cosid.runtime.GeneratorSpec;
 import me.ahoo.cosid.runtime.HostResolver;
 import me.ahoo.cosid.runtime.MachineSpec;
+import me.ahoo.cosid.runtime.PartsCodecSpec;
 import me.ahoo.cosid.runtime.RuntimeOptions;
 import me.ahoo.cosid.runtime.RuntimeSpec;
 import me.ahoo.cosid.runtime.StoreSpec;
@@ -33,8 +35,14 @@ import org.slf4j.LoggerFactory;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.time.zone.ZoneOffsetTransition;
+import java.time.zone.ZoneRules;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -173,6 +181,12 @@ public final class RuntimePlan {
                         }
                         checkEpoch(layout, options, at, problems);
                         codec = codecs.ids(snowflake.codec(), Optional.of(layout));
+                        if (!snowflake.codec().isEmpty() && snowflake.codec().getFirst() instanceof CodecSpec.Friendly friendly) {
+                            repeatedTexts(friendly.zone(), options)
+                                .ifPresent(repeated -> log.warn("Generator [{}]: {}. The numeric ids stay unique, but an id kept only as text does not, as in"
+                                    + " a String field with @CosId, Activiti, Flowable, Axon or the string ids of cosid-server. Read texts written before the"
+                                    + " change with the old zone: with the new one, some decode to other ids", name, repeated));
+                        }
                     }
                     case GeneratorSpec.CosId80 cosId80 -> {
                         Layout layout = cosId80.layout();
@@ -188,6 +202,10 @@ public final class RuntimePlan {
                         if (layout.timeBits() + layout.seqBits() > Layout.LONG_BITS) {
                             problems.add(at + "timeBits + seqBits of a cosid80 layout must be at most " + Layout.LONG_BITS + ", not "
                                 + (layout.timeBits() + layout.seqBits()));
+                        }
+                        if (cosId80.codec() instanceof PartsCodecSpec.Friendly friendly) {
+                            repeatedTexts(friendly.zone(), options)
+                                .ifPresent(repeated -> problems.add(at + "a cosid80 id is only its text, but " + repeated));
                         }
                         codec = Codecs.parts(cosId80.codec(), layout);
                     }
@@ -357,6 +375,49 @@ public final class RuntimePlan {
         if (layout.epoch().toEpochMilli() > options.time().currentMillis()) {
             problems.add(at + "the epoch " + layout.epoch() + " is in the future");
         }
+    }
+
+    /**
+     * Why friendly text in {@code zone} can repeat from now on, and the way out; empty when the zone does not set its clocks
+     * back again. The text holds the local time without its offset, so in the hour the clocks repeat an id can get the text
+     * of one issued in the hour before: the node is the same, and the sequence starts again and again in a short range.
+     *
+     * <p>The offset is right for the zone of this host only. A spec with the system zone is not the same on every host, so the
+     * offset one host is told can be behind the texts of another; the plan cannot see that, and says it. It says so before it
+     * names the offset, since the offset without its condition makes hosts repeat ids.
+     */
+    private static Optional<String> repeatedTexts(ZoneId zone, RuntimeOptions options) {
+        ZoneRules rules = zone.getRules();
+        Instant now = Instant.ofEpochMilli(options.time().currentMillis());
+        // Clocks go back by a day at most, so a time that is repeating now began to repeat after this.
+        Instant dayAgo = now.minus(1, ChronoUnit.DAYS);
+        ZoneOffsetTransition back = rules.nextTransition(dayAgo);
+        // The duration of an overlap is negative: the local times before it repeat for that long after it.
+        while (back != null && !(back.isOverlap() && back.getInstant().minus(back.getDuration()).isAfter(now))) {
+            back = rules.nextTransition(back.getInstant());
+        }
+        if (back == null) {
+            return Optional.empty();
+        }
+        return Optional.of("friendly text has no offset, so two ids can get the same text when the clocks of the zone [" + zone
+            + "] (the system zone, if you set none) go back from " + back.getDateTimeBefore() + " to " + back.getDateTimeAfter()
+            + ". Set a fixed offset as the zone of the friendly codec, the same on every instance and not behind any host that issued ids, or it repeats"
+            + " their texts: for hosts in [" + zone + "] that is \"" + largestOffset(rules, dayAgo) + "\". If no zone was set, each host used its own system"
+            + " zone: take the easternmost offset that any of them has in the year, \"+00:00\" (UTC) rather than \"-04:00\"");
+    }
+
+    /**
+     * The largest offset a zone has after {@code from}. Text in this fixed offset is never behind text in the zone, so a
+     * change to it repeats none; a smaller offset, such as UTC for a zone east of it, writes the local times of the last hours again.
+     */
+    private static ZoneOffset largestOffset(ZoneRules rules, Instant from) {
+        List<ZoneOffset> offsets = new ArrayList<>();
+        offsets.add(rules.getOffset(from));
+        // A zone lists its transitions, follows yearly rules after them, or both.
+        rules.getTransitions().stream().filter(transition -> transition.getInstant().isAfter(from)).map(ZoneOffsetTransition::getOffsetAfter)
+            .forEach(offsets::add);
+        rules.getTransitionRules().forEach(rule -> offsets.addAll(List.of(rule.getOffsetBefore(), rule.getOffsetAfter())));
+        return Collections.max(offsets, Comparator.comparingInt(ZoneOffset::getTotalSeconds));
     }
 
     private static void checkStore(RuntimeSpec spec, String store, BatchPolicy batch, String at, List<String> problems,

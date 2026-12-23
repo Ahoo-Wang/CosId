@@ -14,3 +14,6 @@ be handed a runtime. It holds a static stack of **bindings** instead, the only s
 - Without Spring: `try (var binding = CosIdIdentifierFactory.bind(runtime, null)) { … }`, or pass
   `new CosIdIdentifierFactory(runtime, generator)` where Axon takes a factory.
 - With nothing bound, the factory throws `IllegalStateException` saying how to bind a runtime, as 4.x did.
+
+Axon keeps only the text. With [friendly text](../concepts/layout-and-codecs.md#friendly-text-and-daylight-saving-time) set a fixed offset as its
+zone: a zone that sets its clocks back can give two ids the same text, and a `snowflake` only warns.

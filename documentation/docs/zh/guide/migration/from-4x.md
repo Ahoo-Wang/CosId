@@ -62,8 +62,20 @@ java -jar cosid-migration.jar plan \
 阅读报告。它列出每个 key 及其新 key 与新值、`NOT MIGRATED` 的 key 及原因、W 的估计值、布局检查与警告。
 按要求修正后再次规划：
 
+- `--profile <name>`：生产中同一个 4.x 进程里同时生效的每个 Spring profile 各写一次；生产不指定 profile 时写 `--profile default`。文件中有带
+  `spring.config.activate.on-profile` 的文档（YAML 的 `---`，`.properties` 的 `#---`）并且设置了 `cosid.*` key 时必须给出。匹配的文档按
+  Spring Boot 的方式合并，报告列出合并与排除的文档。不给出时这样的文件会被拒绝：其他 profile 的文档会带来它的机器号、epoch 或命名空间。
+  `apply` 与 `config` 要给出相同的 profile。
+  - **不要把不同部署的 profile 写在一起**（一个部署用 `eu`，另一个用 `us`）：后面的文档会覆盖前面的，所有部署都会得到它的机器号。请为每个部署各执行一次
+    `config`，使用它自己的 `--profile` 与 `--output`。只要命名空间、存储与分组 pattern 都相同，`plan` 与 `apply` 只需执行一次。
+    布局可以不同：每个部署保留自己的布局，`config` 会给出警告。
+  - 文件用占位符激活 profile 时（`spring.profiles.active: ${STAGE:prod}`，或由 Maven 填写的 `@..@`），请写出生产实际的 profile，不要写 `default`；
+    或者传入写明取值的副本；对 `@..@` 来说就是构建出的 jar 中的那个文件。
+  - 带 `on-cloud-platform` 的文档是否生效无法判定。它设置了 `cosid.*` key 时，请传入一个副本：保留在生产中生效的文档并去掉该条件，删除其余带该条件的文档。
+  - 只读取你指定的文件，不读取旁边的 `application-<profile>.yaml`。
 - `--rename old=new`：不是合法 5.0 生成器名（不能含 `/`）的 4.x 名字，或你想改的名字。4.x 的 share `__share__` 变为 `default`。
-- `--group-pattern name=yyyy-MM-dd`：分组键不是 5.0 预设（`yyyy`、`yyyyMM`、`yyyyMMdd`）的分组号段。它的 key 会被重新格式化为
+- `--group-pattern name=yyyy-MM-dd`：分组键不是 2013 到 2099 年的 5.0 预设（`yyyy`、`yyyyMM`、`yyyyMMdd`），并且 `--layout-config` 没有给出其
+  pattern 的分组号段。`2612` 在 `yyMM` 中是 2026 年 12 月，没有 pattern 时会列为 `NOT MIGRATED`。它的 key 会被重新格式化为
   同粒度的预设。**每个周期都会迁移，包括过去的周期**，因为 4.x 使用服务器的默认时区。
 - `--group-locale fr-FR`：分组格式含文本（如 `MMM`，法语为 `2026-nov.`）时，4.x JVM 的默认格式区域设置；默认为 root。plan 会记录它供 apply 使用。
 - `--slot-bits`（4.x 的 `machine-bit`，默认 10）、`--tolerance`（1s）：5.0 命名空间的槽位参数。
@@ -102,7 +114,7 @@ java -jar cosid-migration.jar apply --plan plan.json --confirm-stopped --layout-
 - `--gap <n>`（0）：每个 5.0 key 从 `lastMaxId + 1` 再加 `n` 开始，是在封存之外自己选的余量。
 - `--confirm-exclusive <4.x 命名空间>`：号段的 `namespace` 与 `cosid.namespace` 不同时，`apply` 会拒绝执行，直到你声明没有其他服务从这些号段取号。
   请先阅读[多个服务共用的号段计数器](#多个服务共用的号段计数器)。
-- `--target-config`、`--layout-config`：同 `plan`，用于再次检查。`--machine-from` / `--machine-to` 指定的机器号存储从计划中读取，
+- `--target-config`、`--layout-config`、`--profile`：同 `plan`，用于再次检查。`--machine-from` / `--machine-to` 指定的机器号存储从计划中读取，
   `--machine-from-option` / `--machine-to-option` 用于再次提供它们的选项（如密码）。
 
 `apply` 是幂等的。如果中途停止（崩溃、超时），再运行一次即可。当某个 5.0 运行时已在该命名空间持有槽位，或命名空间的槽位参数不同时，
@@ -126,8 +138,13 @@ java -jar cosid-migration.jar config --input application.yaml --result apply-res
 ```
 
 4.x 的 `cosid.*` 配置被转换为 5.0 模型。**所有无法原样转换的内容都以注释形式放在输出文件顶部：请逐条审阅。**
-每个号段生成器都必须在结果文件中有对应的 key，否则失败；4.x 从未发过号的生成器用 `--allow-new <generator>` 指定。
+每个号段生成器都必须在结果文件中有对应的 key，周期号段要有一个属于自己周期的 key（`yyyy`、`yyyyMM` 或 `yyyyMMdd`），否则失败；
+4.x 从未发过号的生成器用 `--allow-new <generator>` 指定。文件含有只在部分 profile 下生效的文档时，与 `plan` 一样用 `--profile` 指明 profile。
 静态槽位会从结果中得到 `not-before: W`。4.x 的 proxy 配置变为一个 `remote` 存储（`baseUrl`、`token`、`connectTimeout`、`requestTimeout`）。
+
+**`--zone` 是 4.x 服务器所在的时区。** 4.x 配置没有写明时区时才用到它：分组号段，以及没有设置 `cosid.snowflake.zone-id` 或 `cosid.generator.zone-id`
+的 friendly 文本。不给出时，`config` 取运行它的这台机器的时区，并在报告中写明。对 friendly 的 CosIdGenerator，写错时区会重号：如果写成比服务器更靠后的时区
+（例如服务器在 `Asia/Shanghai`，却写成 UTC），5.0 会写出 4.x 已经写过的本地时间，而文本就是完整的 ID。
 
 - **存储以 `apply` 实际写入的为准**，即结果中的 `target` 与 `machineTarget`：类型、JDBC 表名选项（`rangeTable`、`slotTable`、
   `namespaceTable`）、Mongo `database`、Redis `cluster` 与 ZooKeeper 连接串，口令一律不写。迁移到另一种类型（例如 Redis 到 JDBC）后，
@@ -138,10 +155,42 @@ java -jar cosid-migration.jar config --input application.yaml --result apply-res
   写成 `retry.baseSleepTime`、`retry.maxRetries`、`retry.maxSleep`。
 - **Friendly 文本。** 4.x 的 `snowflake_friendly` 转换器与 `@AsString(FRIENDLY_ID)` 不给节点号和序列补零（`…-1-5`），5.0 的 `friendly`
   默认补零（`…-0001-0005`）。`config` 会写 `pad-start: false`，文本保持原样；代码中给 `@AsString` 写 `padStart = false`。两种形式都能解析。
+- **会回拨时钟的时区中的 friendly 文本。** 文本不含时区偏移，在重复的那一小时里两个 ID 可能得到同一文本。CosIdGenerator 的 ID 就是文本，5.0
+  不会用这样的时区启动：`config` 写出该时区今后的最大偏移（`Europe/Berlin` 为 `+02:00`，`America/New_York` 为 `-04:00`）并写进报告。
+  这样新文本不会等于 4.x 写过的文本；更小的偏移做不到这一点，例如对东区改用 UTC。冬季文本显示的时间比当地时钟快，4.x 在冬季写出的文本
+  解码出的时间也相应偏早。snowflake 保留原时区，它的数值 ID 仍然唯一；报告会写明文本在那一小时可能重复。
 - **分组 pattern。** `plan` 把 4.x 的分组 key 重新格式化为 5.0 预设（`yyMMdd` 的 key 变为 `yyyyMMdd`）；`config` 则把 4.x 的 `group.pattern`
-  写成 `period` 项的 `pattern`，分组文本 ID 保持 4.x 的形式（`TO-261124-1`）。不能恰好表达周期日期的 pattern（按日分组却写 `yyMM`）做不到这一点：报告会写明，这些 ID 改为预设格式。
+  写成 `period` 项的 `pattern`，分组文本 ID 保持 4.x 的形式（`TO-261124-1`）。5.0 无法读回的 pattern（例如含可选段）做不到这一点：报告会写明，这些 ID 改为预设格式。
+- **周期由 pattern 决定，而不是 `group.by`。** 4.x 按分组 key 计数：`by: year_month_day` 配 `yyMM` 实际按月计数，所以 `config` 写出
+  `period: YEAR_MONTH` 并写进报告。5.0 没有对应周期的 pattern（不含年份、按周或按季度、不含日期字段）、同一个 key 在不同区域设置下表示不同日期或月份的 pattern
+  （`YYYY-'W'ww-e`、`yyyyMMMMM`），以及比 `group.by` 更细、4.x 写不出的 pattern 会被拒绝，`plan` 也会给出警告：请从文件中去掉该定义，手工编写这个生成器。
+  把周所属的年误当作日历年的 `YYYYMMdd` 同样会被拒绝，但有更简单的办法：在文件副本中改写为 `yyyyMMdd`，并把它同时交给 `plan`、`apply` 与 `config`；不要在跨年的那一周迁移。
 - **独立命名空间的 snowflake** 会得到一个命名 machine（[见下文](#共享的-cosidgenerator-命名空间)）。
 - **独立命名空间的号段**只有在结果文件记录了没有其他服务从中取号，或给出 `--confirm-exclusive <4.x 命名空间>` 时才会转换（[见下文](#多个服务共用的号段计数器)）。
+
+::: warning 已经用 5.0.0 至 5.1.1 的工具迁移过？
+这些版本会不加提示地误读部分配置。遇到下列情况，请用 5.1.2 或更新的工具核对：对原来的计划与结果执行 `verify`，对原来的 4.x 文件与结果执行 `config`
+（换一个 `--output`），再把输出与 5.0 正在使用的配置比较。
+
+- 文件含有只在部分 profile 下生效的文档（`on-profile`）：所有文档都被合并，机器槽位、epoch 或命名空间可能来自其他 profile。
+- `group.pattern` 比 `group.by` 更粗，例如 `year_month_day` 配 `yyyyMM`：周期被写成 `YEAR_MONTH_DAY`，按月的计数每天又从 1 开始。
+- 分组 key 是 `yyMM` 或 `yyMMdd`，而 `plan` 既没有 `--layout-config` 也没有 `--group-pattern`：`2612` 被当作 2612 年迁移，5.0 的 2026 年 12 月从 1 开始。
+  现在 `verify` 会报告这样的 key。
+
+如果两者不同，5.0 自迁移以来就可能已经再次发出 4.x 的 ID。不要直接换上新的输出：
+
+- **epoch**：新值早于 5.0 正在使用的值时，立即换用新值。如果 5.0 正在使用的值更早，就保留它：它的 ID 已经大于所有 4.x 的 ID，换成更晚的 epoch 后，
+  5.0 会再次走到自己发过的 ID 并重复。
+- **机器槽位**：先停止所有实例，再换用新的输出。
+- **命名空间**：先停止所有实例，并等到 5.0 的最后一个 ceiling 过去（租约 `ttl` 加 `tolerance`，默认 31 秒），再换用新的输出：两个命名空间会分出相同的机器槽位。
+  5.0 在错误的命名空间里计数的号段不会跟过来：启动之前，把正确命名空间里的计数移到 5.0 发过的所有号之上，做法同下面的“周期”。
+- **读错的 key**：停止 5.0，用新工具重新 `plan` 与 `apply`，再换用新的输出。每个 key 都从 4.x 与 5.0 用它发过的号之后继续，4.x 的计数已封存时大 2^40。
+- **周期**：5.0 按天的 key 计数，而 `apply` 只移动 4.x 中已有 key 的月份。迁移之后才开始的月份会从 1 开始，重复这个月里各天发过的号。按年计数时同理。
+  1. 停止 5.0，读出当前月份各天 key 中最大的下一个值，JDBC 中为
+     `select max(next_value) from cosid_range where range_key like 'shop/order/202612__';`（[其他存储](../backends/index.md)）。
+  2. 用新工具重新 `plan` 与 `apply`。使用 `--no-seal-source` 时加上 `--gap <该值>`，它会把每个计数都往上移。
+  3. 换用新的输出，并把该生成器的 `initial-offset` 设为该值或更大：没有 key 的月份从这里开始。这个月结束后请去掉它，否则以后每个月都从这里开始。
+:::
 
 CosIdGenerator 的键按下表对应（`config` 会写出）：
 
@@ -150,7 +199,7 @@ CosIdGenerator 的键按下表对应（`config` 会写出）：
 | `type: radix62` / `radix36` / `friendly` | `codec[0]`：`radix: { radix: 62 }` / `radix: { radix: 36 }` / `friendly` |
 | `timestamp-bit`（44）、`machine-bit`（20）、`sequence-bit`（16） | `time-bits`、`node-bits`、`seq-bits`（默认相同） |
 | `sequence-reset-threshold`（32767） | `seq-reset-threshold`（默认相同；超出序列范围的 4.x 取值按最大值处理） |
-| `zone-id` | `codec[0].friendly.zone` |
+| `zone-id` | `codec[0].friendly.zone`；时区会回拨时钟时为固定偏移 |
 | `pad-start`（true，只作用于 friendly 文本） | `codec[0].friendly.pad-start`（true） |
 | `namespace` | `machine: generator` + `cosid.machines.generator.namespace`（见[下文](#共享的-cosidgenerator-命名空间)） |
 
@@ -210,7 +259,10 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
          not-before: 2026-11-01T02:00:10Z   # 停机时刻 + 最大时钟偏差
    ```
 
-5. **启动 5.0**。
+5. **CosIdGenerator 的 friendly 文本**（`type: friendly`）：把 5.0 编解码器的 `zone` 设为 4.x 写文本所用的时区，即它的 `cosid.generator.zone-id`，
+   没有设置时为服务器的系统时区。该时区会回拨时钟时，5.0 不会用它启动：改为它的最大偏移，`Europe/Berlin` 为 `+02:00`。不要设成更靠后的时区或偏移：
+   5.0 会写出 4.x 已经写过的本地时间，而文本就是完整的 ID。
+6. **启动 5.0**。
 
 原理：布局相同时，时间位于 ID 的最高位，时间更晚的 ID 数值一定更大；停机时长保证 5.0 的第一个时间戳晚于 4.x 发出过的任何时间戳。
 
@@ -284,6 +336,9 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
   只要 5.0 在这个 key 上预留的号少于 2^40，加 2^40 就够了；否则把 4.x 的值设为不小于 5.0 预留过的最大值。每个迁移过的 key 都要做，
   包括 share（`{ns}.__share__`）和各周期 key。
 - **时间型 ID**：等最后一个 5.0 ceiling 过去（租约 `ttl` 加 `tolerance`，默认 31s）之后再重新启动 4.x。
+- **CosIdGenerator 的 friendly 文本**，且 5.0 使用的时区不是 4.x 写文本所用的时区时（固定偏移，或者用 `--zone` 取了其他服务器的时区）：启动 4.x 之前，把每台 4.x 服务器的
+  `cosid.generator.zone-id` 设为 5.0 使用的那一个（YAML 中写 `"+02:00"`，`.properties` 中不加引号）。仍用原时区时，只要该时区当前的偏移更小（多数时区的冬季，相差一小时；更靠西的服务器，相差数小时），
+  4.x 就落后于 5.0 写过的文本，会再写一遍。如果保留原时区，就要在上述等待之外再等待这个差值。
 
 ## 共享的 CosIdGenerator 命名空间
 
@@ -294,7 +349,8 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
      没有机制阻止 4.x 用完余量，所以计划记录 `guaranteed: false`。有偏移时 4.x 可以继续运行，各服务逐个切换；切换期间不要把 4.x 扩容到偏移以上（`verify` 会检查）。
      `--slot-offset 0` 表示一次性切换，共享它的服务都必须停止。
   2. 照常迁移各服务：在第 1 步完成之前，服务的 `apply` 会拒绝执行；`config` 会写出 `cosid.machines.generator`，并给 cosid80 写 `machine: generator`。
-  共享该命名空间的所有服务必须使用相同的 `bits`、`tolerance` 与 `slot-offset`。
+  共享该命名空间的所有服务必须使用相同的 `bits`、`tolerance` 与 `slot-offset`。使用 friendly 文本时 `zone` 也必须相同：`config` 按每个服务自己的
+  `zone-id` 或 `--zone` 写出，没有任何检查；槽位转到时区靠后的服务时，可能重复 ID。
 - **独立命名空间的 snowflake 按同样的方式迁移。** 4.x 的 snowflake 定义若有与 `cosid.namespace` 不同的 `namespace`
   （`cosid.snowflake.provider.<name>.namespace` 或共享 snowflake 的），它的机器号就在那个命名空间按自己的 `machine-bit` 分配，
   常用来让多个服务的号互不重复。5.0 为每个这样的命名空间生成一个命名 machine `cosid.machines.<命名空间>`（字母、数字与 `-` 以外的字符换成 `-`），

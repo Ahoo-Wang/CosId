@@ -148,7 +148,7 @@ Its bean is the concrete `UuidV7Generator`; its text comes from `runtime.text("e
       codec: [ { date-prefix: { delimiter: "-" } }, { radix: { radix: 10, width: 6, pad-start: true } } ]
     token:
       strategy: cosid80
-      codec: [ { radix: { radix: 62 } } ]  # one radix or friendly item
+      codec: [ { radix: { radix: 62 } } ]  # one radix or friendly item; friendly with a fixed offset, such as zone: "+08:00" (a zone that sets its clocks back is refused)
 ```
 
 ### Through cosid-server

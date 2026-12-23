@@ -10,6 +10,7 @@
 | 存储超时大于 `reserve-timeout` | 自行执行补充的调用方受存储超时约束：保持 `timeout ≤ reserve-timeout` |
 | `NamespaceMismatchException` | 该命名空间首次使用时的 `{limit, tolerance, slotOffset}` 与当前不同：各处使用相同的 `bits`、`tolerance` 与 `slot-offset`，或换一个命名空间 |
 | `acquireTimeout` 后槽位耗尽 | `2^bits` 以下的槽位全部被占用：实例数多于槽位数，或崩溃的持有者的租约尚未过期（最多 `ttl`） |
+| `a cosid80 id is only its text, but friendly text has no offset` | 编解码器的时区（未设置时为系统时区）今后还会把时钟往回拨，届时两个 ID 可能得到相同的文本：请在所有实例上一起改用固定偏移量。消息中给出的偏移量只适用于该时区的主机（[如何选择](../../reference/config/generators.md#friendly-的时区)） |
 | Bean 名已被占用 | 生成器名与另一个 Bean 冲突：重命名其中一个 |
 | cosid-server：未配置 token | 设置 `cosid.server.auth.tokens` 或 `clients`，或者（仅限可信网络）`allow-anonymous: true` |
 

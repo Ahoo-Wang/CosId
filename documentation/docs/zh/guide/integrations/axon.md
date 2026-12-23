@@ -13,3 +13,5 @@ Axon 通过 `ServiceLoader` 创建 `IdentifierFactory`，并保存在 JVM 级的
 - 不使用 Spring 时：`try (var binding = CosIdIdentifierFactory.bind(runtime, null)) { … }`，或者在 Axon 接受工厂的地方传入
   `new CosIdIdentifierFactory(runtime, generator)`。
 - 没有任何绑定时，工厂抛出 `IllegalStateException`，并说明如何绑定运行时，与 4.x 行为一致。
+
+Axon 只保存文本。使用[friendly 文本](../concepts/layout-and-codecs.md#friendly-文本与夏令时)时请把时区设为固定偏移量：会回拨的时区可能让两个 ID 得到相同的文本，而 `snowflake` 对此只记录警告。

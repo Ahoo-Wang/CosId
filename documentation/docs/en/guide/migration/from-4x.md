@@ -66,11 +66,27 @@ java -jar cosid-migration.jar plan \
 Read the report. It lists every key with its new key and value, the keys `NOT MIGRATED` and why, the W estimate, the
 layout checks and the warnings. Fix what it asks for and plan again:
 
+- `--profile <name>`, repeated for each Spring profile that is active in one 4.x process of production, or
+  `--profile default` when it names none: needed when the file has documents with `spring.config.activate.on-profile` that
+  set `cosid.*` keys (after `---`, or `#---` in `.properties`). The documents that match are merged as Spring Boot does it,
+  and the report lists the ones merged and left out. Without the option such a file is refused: a document of another
+  profile would bring its machine id, epoch or namespace. Give the same profiles to `apply` and `config`.
+  - **Never name the profiles of different deployments together** (one runs with `eu`, one with `us`): the last document would
+    win, and all of them would get its machine id. Run `config` once per deployment, with its own `--profile` and `--output`.
+    One `plan` and `apply` serve them all while their namespace, stores and group patterns are the same. Their layouts may
+    differ: each keeps its own, and `config` warns about it.
+  - If the file activates profiles by a placeholder (`spring.profiles.active: ${STAGE:prod}`, or `@..@`, which Maven fills
+    in), name the ones production has instead of `default`, or pass a copy of the file with the value written out; for `@..@`
+    that is the file in the built jar.
+  - Whether a document with `on-cloud-platform` applies cannot be decided. If it sets `cosid.*` keys, pass a copy of the file
+    that keeps the documents that apply in production, without that condition, and leaves out the others.
+  - Only the file you name is read, no `application-<profile>.yaml` next to it.
 - `--rename old=new`: a 4.x name that is not a valid 5.0 generator name (no `/`), or a name you want changed. The 4.x
   share `__share__` becomes `default`.
 - `--group-pattern name=yyyy-MM-dd`: a grouped segment whose group key is not a 5.0 preset (`yyyy`, `yyyyMM`,
-  `yyyyMMdd`). Its keys are reformatted to the preset of the same granularity. **Every period is migrated, past ones
-  included**, because 4.x used the server's default zone.
+  `yyyyMMdd`) of a year from 2013 to 2099, when `--layout-config` does not tell its pattern: `2612` is December 2026 in
+  `yyMM`, and without its pattern it is listed as `NOT MIGRATED`. Its keys are reformatted to the preset of the same
+  granularity. **Every period is migrated, past ones included**, because 4.x used the server's default zone.
 - `--group-locale fr-FR`: the default format locale of the 4.x JVM, when a group pattern has text such as `MMM`
   (`2026-nov.` in French); the root locale by default. Plan records it for apply.
 - `--slot-bits` (the 4.x `machine-bit`, 10 by default), `--tolerance` (1s): the slot parameters of the 5.0 namespace.
@@ -117,7 +133,7 @@ Options of `apply` beyond the defaults:
 - `--confirm-exclusive <4.x namespace>`: `apply` refuses segments that have a `namespace` other than `cosid.namespace` until
   you say that no other service takes ids from them. Read
   [A segment counter several services share](#a-segment-counter-several-services-share) first.
-- `--target-config`, `--layout-config`: as in `plan`, again for the checks. The machine stores of `--machine-from` /
+- `--target-config`, `--layout-config`, `--profile`: as in `plan`, again for the checks. The machine stores of `--machine-from` /
   `--machine-to` come from the plan; `--machine-from-option` / `--machine-to-option` give their options (passwords) again.
 
 `apply` is idempotent. If it stops half way (a crash, a timeout), run it again. It refuses when a 5.0 runtime already
@@ -143,9 +159,16 @@ java -jar cosid-migration.jar config --input application.yaml --result apply-res
 ```
 
 The 4.x `cosid.*` configuration becomes the 5.0 model. **Everything it could not convert as is sits as comments at the
-top of the output: review them.** It fails unless each segment generator has its key in the result; a generator 4.x
-never issued from is named with `--allow-new <generator>`. A static slot gets `not-before: W` from the result. A 4.x proxy configuration becomes
+top of the output: review them.** It fails unless each segment generator has its key in the result, a periodic one a key of
+its own period (`yyyy`, `yyyyMM` or `yyyyMMdd`); a generator 4.x never issued from is named with
+`--allow-new <generator>`. With documents for some profiles in the file, name the profiles as for `plan` (`--profile`). A static slot gets `not-before: W` from the result. A 4.x proxy configuration becomes
 a `remote` store (`baseUrl`, `token`, `connectTimeout`, `requestTimeout`).
+
+**`--zone` is the time zone the 4.x servers ran in.** It counts where the 4.x configuration names no zone: for grouped
+segments, and for friendly text without `cosid.snowflake.zone-id` or `cosid.generator.zone-id`. Without the option `config`
+takes the zone of the machine it runs on, and the report says which. For a friendly CosIdGenerator a wrong zone repeats ids:
+in a zone behind that of the servers, UTC for servers in `Asia/Shanghai`, 5.0 writes local times 4.x has already written,
+and the text is the whole id.
 
 - **The stores are those `apply` wrote to**, `target` and `machineTarget` of the result: their type, the JDBC table
   options (`rangeTable`, `slotTable`, `namespaceTable`), the Mongo `database`, Redis `cluster` and the ZooKeeper connect
@@ -160,13 +183,58 @@ a `remote` store (`baseUrl`, `token`, `connectTimeout`, `requestTimeout`).
 - **Friendly text.** The 4.x `snowflake_friendly` converter and `@AsString(FRIENDLY_ID)` did not pad the node and the
   sequence (`…-1-5`); the 5.0 `friendly` codec does by default (`…-0001-0005`). `config` writes `pad-start: false`, so
   the text stays as it was; in code, give `@AsString` `padStart = false`. Both forms decode.
+- **Friendly text in a zone that sets its clocks back.** The text has no offset, so two ids can get the same one in the hour
+  that comes twice. For the CosIdGenerator the text is the id, and 5.0 does not start with such a zone: `config` writes the
+  largest offset the zone has from now on, `+02:00` for `Europe/Berlin` and `-04:00` for `America/New_York`, and reports it.
+  No new text is then one 4.x wrote before, which a smaller offset, such as UTC for a zone east of it, does not give. In
+  winter the text shows a time ahead of the wall clock, and a 4.x text written in winter decodes to one as much too early.
+  A snowflake keeps its zone and its numeric id stays unique; the report says that its text can repeat in that hour.
 - **Group patterns.** `plan` reformats the 4.x group keys to the 5.0 preset (`yyMMdd` keys become `yyyyMMdd`), while
   `config` writes the 4.x `group.pattern` as the `period` item's `pattern`, so grouped text ids keep the 4.x form
-  (`TO-261124-1`). A pattern that does not tell exactly the period's date (`yyMM` for days) cannot: the report says so,
+  (`TO-261124-1`). A pattern that 5.0 cannot read back, such as one with an optional section, cannot: the report says so,
   and those ids carry the preset.
+- **The period follows the pattern, not `group.by`.** 4.x counts once per group key: `by: year_month_day` with the pattern
+  `yyMM` counts per month, so `config` writes `period: YEAR_MONTH` and says so. A pattern 5.0 has no period for (without the
+  year, by week or quarter, without a date field), one whose keys mean another day or month in another locale
+  (`YYYY-'W'ww-e`, `yyyyMMMMM`), or one finer than `group.by`, which 4.x cannot write, is refused, and `plan` warns about
+  it: take the definition out of the file and write that generator by hand. `YYYYMMdd`, the week's year taken for the
+  calendar's, is refused as well, but has a simpler way: write `yyyyMMdd` in a copy of the file and give it to `plan`,
+  `apply` and `config`, not in the week of New Year.
 - **A snowflake in a namespace of its own** gets a named machine ([below](#a-shared-cosidgenerator-namespace)).
 - **A segment in a namespace of its own** converts only when the result records that no other service takes ids from it, or
   with `--confirm-exclusive <4.x namespace>` ([below](#a-segment-counter-several-services-share)).
+
+::: warning Migrated with the tool of 5.0.0 to 5.1.1?
+It misread some configurations without a word. Check these cases with the tool of 5.1.2 or later: run `verify` on the old
+plan and result, and `config` on the old 4.x file and result with a new `--output`, and compare that output with the
+configuration 5.0 runs with.
+
+- The file had documents for some profiles (`on-profile`): all of them were merged, so the machine slot, the epoch or the
+  namespace can be those of another profile.
+- A `group.pattern` was coarser than `group.by`, such as `yyyyMM` with `year_month_day`: the period became
+  `YEAR_MONTH_DAY`, and the count of the month begins at 1 again every day.
+- Group keys were `yyMM` or `yyMMdd`, and `plan` had neither `--layout-config` nor `--group-pattern`: `2612` was migrated as
+  the year 2612, and 5.0 began December 2026 at 1. `verify` reports such keys now.
+
+Where they differ, 5.0 can have issued ids of 4.x again since the migration. Do not just deploy the new output:
+
+- **Epoch**: take the new one at once if it is earlier than the one 5.0 runs with. If 5.0 runs with the earlier one, keep it:
+  its ids are ahead of every 4.x id, and with a later epoch 5.0 would reach its own ids again and repeat them.
+- **Machine slot**: take the new output, with every instance stopped first.
+- **Namespace**: take the new output, with every instance stopped first and the last 5.0 ceiling passed (the lease `ttl` plus
+  `tolerance`, 31s by default): both namespaces hand out the same machine slots. Segments 5.0 counted in the wrong namespace
+  do not come along. Before the start, move those of the right one past every id 5.0 issued, as for the period below.
+- **Misread keys**: stop 5.0, `plan` and `apply` again with the new tool, and take the new output. Each key goes on past what
+  4.x and 5.0 issued from it, 2^40 higher where the 4.x counters are sealed.
+- **Period**: 5.0 counted in keys of its days, and `apply` moves only the months 4.x has a key for. A month that began after
+  the migration would open at 1 and repeat the numbers of its days. The same goes for a year.
+  1. Stop 5.0 and read the largest next value among the day keys of the current month, in JDBC
+     `select max(next_value) from cosid_range where range_key like 'shop/order/202612__';`
+     ([other stores](../backends/index.md)).
+  2. `plan` and `apply` again with the new tool. With `--no-seal-source` add `--gap <that value>`; it moves every counter up.
+  3. Take the new output, and set the `initial-offset` of the generator to that value or more: it is where a month without a
+     key begins. Remove it when the month is over, or every later month begins there too.
+:::
 
 The CosIdGenerator keys map as follows (`config` writes them):
 
@@ -175,7 +243,7 @@ The CosIdGenerator keys map as follows (`config` writes them):
 | `type: radix62` / `radix36` / `friendly` | `codec[0]`: `radix: { radix: 62 }` / `radix: { radix: 36 }` / `friendly` |
 | `timestamp-bit` (44), `machine-bit` (20), `sequence-bit` (16) | `time-bits`, `node-bits`, `seq-bits` (same defaults) |
 | `sequence-reset-threshold` (32767) | `seq-reset-threshold` (same default; a 4.x value beyond the sequence range is taken as its largest) |
-| `zone-id` | `codec[0].friendly.zone` |
+| `zone-id` | `codec[0].friendly.zone`; a fixed offset for a zone that sets its clocks back |
 | `pad-start` (true, friendly text only) | `codec[0].friendly.pad-start` (true) |
 | `namespace` | `machine: generator` + `cosid.machines.generator.namespace` ([below](#a-shared-cosidgenerator-namespace)) |
 
@@ -241,7 +309,11 @@ As with the tool, 4.x and 5.0 never run in the same namespace: every 4.x instanc
          not-before: 2026-11-01T02:00:10Z   # stop time + largest clock skew
    ```
 
-5. **Start 5.0**.
+5. **Friendly text of the CosIdGenerator** (`type: friendly`): set the `zone` of the 5.0 codec to the zone 4.x wrote in, its
+   `cosid.generator.zone-id` or else the system zone of its servers. If that zone sets its clocks back, 5.0 does not start
+   with it: set its largest offset, `+02:00` for `Europe/Berlin`. Never set a zone or an offset behind it: 5.0 would write
+   local times 4.x has already written, and the text is the whole id.
+6. **Start 5.0**.
 
 Why it works: with the same layout the time is in the highest bits, so a later id is always a larger number; the
 downtime makes 5.0's first timestamp later than every timestamp 4.x issued.
@@ -326,6 +398,10 @@ Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by s
   largest id 5.0 reserved. Do it for every migrated key, the share (`{ns}.__share__`) and the periodic keys included.
 - **Time-based ids**: wait until the last 5.0 ceiling has passed (the lease `ttl` plus `tolerance`, 31s by default)
   before starting 4.x again.
+- **Friendly text of the CosIdGenerator**, where 5.0 ran in another zone than 4.x wrote in, a fixed offset or the zone of
+  other servers (`--zone`): before starting 4.x, set `cosid.generator.zone-id` of every server to that one (`"+02:00"` in YAML, without the quotes in
+  `.properties`). In its own zone 4.x is behind the texts 5.0 wrote whenever that zone is at a smaller offset (by an hour in
+  winter, for most zones; by hours for servers further west), and would write them again. If you keep the zone, wait for that difference in addition.
 
 ## A shared CosIdGenerator namespace
 
@@ -340,7 +416,9 @@ Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by s
      `--slot-offset 0` migrates it at once, every service sharing it stopped.
   2. Migrate each service as usual; its `apply` refuses until step 1 is done, and `config` writes
      `cosid.machines.generator` and `machine: generator` on its cosid80.
-  Every service sharing the namespace uses the same `bits`, `tolerance` and `slot-offset`.
+  Every service sharing the namespace uses the same `bits`, `tolerance` and `slot-offset`. With friendly text also the same
+  `zone`: `config` writes it per service, from its own `zone-id` or `--zone`, and nothing checks it. A slot that passes to a
+  service whose zone is behind can repeat ids.
 - **A snowflake in a namespace of its own migrates the same way.** A 4.x snowflake definition with a `namespace` other
   than `cosid.namespace` (`cosid.snowflake.provider.<name>.namespace`, or the share's) had its machine id distributed
   there, with its own `machine-bit`, often so that several services issue apart. 5.0 gives each such namespace a named

@@ -36,7 +36,8 @@ public sealed interface PartsCodecSpec {
     /**
      * {@link PartsCodec#friendly(me.ahoo.cosid.time.Layout, ZoneId, boolean)}.
      *
-     * @param zone     the time zone
+     * @param zone     the time zone; the runtime does not start with one that will set its clocks back, since two ids of
+     *                 the repeated hour can have the same text: a fixed offset always starts
      * @param padStart pad the node and the sequence to the width their bits need; default true
      */
     record Friendly(ZoneId zone, boolean padStart) implements PartsCodecSpec {

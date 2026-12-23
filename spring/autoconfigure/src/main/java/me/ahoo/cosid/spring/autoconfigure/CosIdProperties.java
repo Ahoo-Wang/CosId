@@ -263,7 +263,8 @@ public record CosIdProperties(@DefaultValue("true") boolean enabled,
     /**
      * A friendly codec.
      *
-     * @param zone     the time zone; default the system zone
+     * @param zone     the time zone; default the system zone; cosid80 does not start with one that will set its clocks back:
+     *                 set a fixed offset
      * @param padStart pad the node and sequence; default true (4.x {@code cosid.generator.pad-start} for cosid80)
      */
     public record Friendly(ZoneId zone, @DefaultValue("true") boolean padStart) {

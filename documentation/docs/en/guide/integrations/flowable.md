@@ -11,3 +11,6 @@ codec. Tested with Flowable 8.0.
 With Spring Boot an `EngineConfigurationConfigurer<SpringProcessEngineConfiguration>` sets it. Without a Spring
 property, the generator comes from the system property `cosid.flowable`, else `default`. Without Spring:
 `configuration.setIdGenerator(new FlowableIdGenerator(runtime, "default"))`.
+
+Flowable keeps only the text. With [friendly text](../concepts/layout-and-codecs.md#friendly-text-and-daylight-saving-time) set a fixed offset as its
+zone: a zone that sets its clocks back can give two ids the same text, and a `snowflake` only warns.

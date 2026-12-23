@@ -34,7 +34,7 @@ is built on 3.6.
 @AsString(codec = Codec.TO_STRING) long a;                            // decimal text
 @AsString(radix = 36, width = 13, padStart = false) long b;
 @AsString(codec = Codec.FRIENDLY, layout = Preset.SNOWFLAKE_S, zone = "Asia/Shanghai") long c;
-@AsString(codec = Codec.FRIENDLY, timeBits = 41, nodeBits = 5, seqBits = 17, epoch = 1700000000000L) long d;
+@AsString(codec = Codec.FRIENDLY, timeBits = 41, nodeBits = 5, seqBits = 17, epoch = 1700000000000L, zone = "+08:00") long d;
 ```
 
 The inline codecs need no module. `generator = …` needs `new CosIdJacksonModule(runtime)` registered with the

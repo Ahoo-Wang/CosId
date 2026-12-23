@@ -14,6 +14,7 @@
 #  - cosid.segment.provider.grouped-inside.group: 4.x used the server's default time zone; the 5.0 period zone is Asia/Shanghai, check it (--zone)
 #  - cosid.segment.provider.grouped-plain.group: 4.x used the server's default time zone; the 5.0 period zone is Asia/Shanghai, check it (--zone)
 #  - cosid.generator: a generator named [cosid] exists already; the CosIdGenerator is written as [cosid80]
+#  - cosid.generator.type = friendly: without cosid.generator.zone-id 4.x wrote the local time of its servers, and the text is the whole id; the zone taken for theirs is Asia/Shanghai (--zone, or else that of this machine). If they ran in another one, convert again with --zone <their zone>, the one furthest ahead of several: in a zone behind theirs 5.0 writes texts of 4.x again
 #  - cosid.machine.port = 8080: set owner-key to host:port if the slot should follow it
 #  - cosid.machine.distributor.type = stateful_set: the slot is ${POD_ORDINAL}; set it from the pod ordinal
 #  - cosid.machine.static.not-before: pass --result apply-result.json; without it the static slot does not start after the 4.x timestamps (09 §4.4)

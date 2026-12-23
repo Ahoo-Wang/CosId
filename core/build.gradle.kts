@@ -20,4 +20,6 @@ dependencies {
     implementation(libs.slf4j.api)
     // The in-memory store and fault injection of the TCK (02-modules.md §3: test scopes only).
     testImplementation(project(":store:tck"))
+    // Captures the startup warning of friendly text in a zone that sets its clocks back.
+    testImplementation(libs.logback.classic)
 }

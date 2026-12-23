@@ -90,7 +90,7 @@ cosid:
 | `type: radix62 / radix36 / friendly` | `codec[0]: radix{62} / radix{36} / friendly` |
 | `timestamp-bit`(44)、`machine-bit`(20)、`sequence-bit`(16) | `time-bits`、`node-bits`、`seq-bits`(默认相同) |
 | `sequence-reset-threshold`(32767) | `seq-reset-threshold`(默认相同) |
-| `zone-id` | `codec[0].friendly.zone` |
+| `zone-id` | `codec[0].friendly.zone`(今后还会回拨的时区拒绝启动,须用固定偏移量,03 §1) |
 | `pad-start`(true,作用于 friendly) | `codec[0].friendly.pad-start`(true) |
 | `namespace` | `machine: <name>` + `cosid.machines.<name>.namespace`(D37) |
 

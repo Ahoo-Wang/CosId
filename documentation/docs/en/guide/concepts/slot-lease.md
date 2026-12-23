@@ -178,6 +178,8 @@ cosid:
 
 - Every service uses the same store, `bits`, `tolerance` and `slot-offset` for `global-ids`; the first one to start
   records them, and a different value fails the start of the next.
+- With `friendly` text every service also sets the same `zone`, a fixed offset. Nothing checks it, and a slot that passes to a
+  service whose zone is behind can repeat ids ([why](../../reference/config/generators.md#the-zone-of-friendly)).
 - `bits` counts the pods of all the services together, rolling-update surge included. A cosid80 node has 20 bits, so
   there is room to raise it.
 - A restricted cosid-server token lists both namespaces.

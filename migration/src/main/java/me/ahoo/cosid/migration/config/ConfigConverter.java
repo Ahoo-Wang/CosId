@@ -27,23 +27,30 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import com.fasterxml.jackson.dataformat.yaml.YAMLGenerator;
 import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import com.fasterxml.jackson.dataformat.yaml.util.StringQuotingChecker;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.DateTimeException;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.time.zone.ZoneOffsetTransition;
+import java.time.zone.ZoneRules;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 /**
@@ -54,7 +61,7 @@ import java.util.Set;
  * (09 §4.4).
  */
 public final class ConfigConverter {
-    private static final YAMLMapper YAML = new YAMLMapper(new YAMLFactory()
+    private static final YAMLMapper YAML = new YAMLMapper(YAMLFactory.builder().stringQuotingChecker(new Quoting()).build()
         .disable(YAMLGenerator.Feature.WRITE_DOC_START_MARKER)
         .enable(YAMLGenerator.Feature.MINIMIZE_QUOTES)
         .enable(YAMLGenerator.Feature.ALWAYS_QUOTE_NUMBERS_AS_STRINGS));
@@ -66,6 +73,7 @@ public final class ConfigConverter {
     static final String MIGRATED_OFFSETS = "initial-offset of each migrated segment is its next value from apply-result.json: should 5.0 open another"
         + " store than apply wrote to, its keys start there, leaving a gap instead of issuing the 4.x ids again";
     private final ZoneId zone;
+    private final Clock clock;
 
     /**
      * A converter.
@@ -74,7 +82,23 @@ public final class ConfigConverter {
      *             default zone of this JVM
      */
     public ConfigConverter(ZoneId zone) {
+        this(zone, Clock.systemUTC());
+    }
+
+    /** With the clock that tells which offsets of a zone are still to come. */
+    ConfigConverter(ZoneId zone, Clock clock) {
         this.zone = zone;
+        this.clock = clock;
+    }
+
+    /** Quotes an offset such as {@code +11:00} too, which a YAML 1.1 reader, Spring's, takes for a number of base 60. */
+    private static final class Quoting extends StringQuotingChecker.Default {
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        public boolean needToQuoteValue(String value) {
+            return super.needToQuoteValue(value) || value.matches("[-+]?\\d+(:\\d+)+");
+        }
     }
 
     /**
@@ -98,7 +122,8 @@ public final class ConfigConverter {
 
         /**
          * The segment and periodic segment generators that continue no key of an apply result: a plain generator needs
-         * {@code {ns}/{name}}, a periodic one some {@code {ns}/{name}/{period}} (rc-review D-B2).
+         * {@code {ns}/{name}}, a periodic one some {@code {ns}/{name}/{period}} (rc-review D-B2) with a key of its own
+         * period: it never opens one of another length.
          *
          * @param result the apply result; null for none, so every segment generator
          * @return the generator names
@@ -111,11 +136,17 @@ public final class ConfigConverter {
             List<String> keys = result == null ? List.of() : result.segments().stream().map(ApplyResult.SegmentResult::targetKey).toList();
             List<String> missing = new ArrayList<>();
             generators.forEach((name, spec) -> {
-                Object strategy = ((Map<String, Object>) spec).get("strategy");
-                if ("segment".equals(strategy) && !keys.contains(namespace + "/" + name)) {
+                Map<String, Object> generator = (Map<String, Object>) spec;
+                Object strategy = generator.get("strategy");
+                String key = namespace + "/" + name;
+                if ("segment".equals(strategy) && !keys.contains(key)) {
                     missing.add(name);
-                } else if ("periodic-segment".equals(strategy) && keys.stream().noneMatch(key -> key.startsWith(namespace + "/" + name + "/"))) {
-                    missing.add(name);
+                } else if ("periodic-segment".equals(strategy)) {
+                    int digits = presetPattern(String.valueOf(generator.get("period"))).length();
+                    if (keys.stream().filter(migrated -> migrated.startsWith(key + "/"))
+                        .noneMatch(migrated -> migrated.substring(key.length() + 1).matches("\\d{" + digits + "}"))) {
+                        missing.add(name);
+                    }
                 }
             });
             return missing;
@@ -210,7 +241,7 @@ public final class ConfigConverter {
      */
     public Conversion convert(FlatConfig config, ApplyResult result, Set<String> confirmedExclusive) {
         Legacy4x legacy = new Legacy4x(config);
-        final List<String> report = new ArrayList<>();
+        final List<String> report = new ArrayList<>(config.notes());
         final List<String> problems = new ArrayList<>();
         // A dotted key without brackets under a map names no entry in 4.x, so nothing of it converts (#1446 review).
         for (String ignored : config.ignoredDottedKeys()) {
@@ -802,7 +833,10 @@ public final class ConfigConverter {
                                         List<String> problems, Set<String> handled) {
         final FlatConfig config = legacy.config();
         Map<String, Object> generator = new LinkedHashMap<>();
-        String period = legacy.period(prefix);
+        String counted = legacy.countedPeriod(prefix);
+        legacy.groupProblem(prefix).ifPresent(problems::add);
+        // With a problem nothing is written; the rest of the definition is still read, for its own problems.
+        final String period = counted == null ? legacy.period(prefix) : counted;
         generator.put("strategy", period == null ? "segment" : "periodic-segment");
         if (store != null) {
             generator.put("store", store);
@@ -842,11 +876,11 @@ public final class ConfigConverter {
         if (period != null) {
             periodText = periodText(config, prefix + ".converter");
             String pattern = config.text(prefix + ".group.pattern");
-            String presetPattern = switch (period) {
-                case "YEAR" -> "yyyy";
-                case "YEAR_MONTH" -> "yyyyMM";
-                default -> "yyyyMMdd";
-            };
+            String presetPattern = presetPattern(period);
+            if (counted != null && !counted.equals(legacy.period(prefix))) {
+                report.add(prefix + ".group.pattern = " + pattern + ": coarser than group.by = " + config.get(prefix + ".group.by")
+                    + ", and 4.x counts once per key the pattern writes; written as period " + period + ", so the count goes on as it did");
+            }
             if (pattern != null && !pattern.isEmpty() && !pattern.equals(presetPattern)) {
                 patternLine = prefix + ".group.pattern = " + pattern + ": 5.0 period keys are " + presetPattern + "; plan reformats the 4.x keys";
                 if (config.bool(prefix + ".converter.group-prefix.enabled", false)) {
@@ -880,6 +914,15 @@ public final class ConfigConverter {
         }
         generator.put("codec", codec);
         return generator;
+    }
+
+    /** The pattern of the keys of a period preset. */
+    private static String presetPattern(String period) {
+        return switch (period) {
+            case "YEAR" -> "yyyy";
+            case "YEAR_MONTH" -> "yyyyMM";
+            default -> "yyyyMMdd";
+        };
     }
 
     /** The period item of the 4.x {@code group-prefix}, its content: its delimiter, or, off, a period left out of the text. */
@@ -922,6 +965,48 @@ public final class ConfigConverter {
     }
 
     /**
+     * What friendly text of a zone that sets its clocks back needs: it has no offset, so two ids of one node can get
+     * the same text in the hour that comes twice.
+     *
+     * @param back    when the clocks next go back
+     * @param largest the largest offset of the zone. Local time in it is never behind the zone's own, so a text written in
+     *                it from now on is later than every text the zone wrote before, and it never goes back
+     */
+    private record ClocksBack(Instant back, ZoneOffset largest) {
+    }
+
+    /** {@link ClocksBack} of a 4.x zone setting; empty when the zone never sets its clocks back again, or is not readable here. */
+    private Optional<ClocksBack> clocksBack(String zone) {
+        ZoneRules rules;
+        try {
+            rules = ZoneId.of(zone).getRules();
+        } catch (DateTimeException placeholder) {
+            // Such as ${TZ}: 5.0 checks the zone it gets.
+            return Optional.empty();
+        }
+        Instant now = clock.instant();
+        // Clocks change by a day at most: what 4.x wrote before can neither repeat now nor be ahead of the present.
+        Instant from = now.minus(1, ChronoUnit.DAYS);
+        // A zone lists its changes, follows yearly rules after the last one listed, or both: the rules are all seen in two years.
+        List<ZoneOffsetTransition> listed = rules.getTransitions();
+        Instant last = listed.isEmpty() || listed.getLast().getInstant().isBefore(now) ? now : listed.getLast().getInstant();
+        final Instant end = last.plus(731, ChronoUnit.DAYS);
+        ZoneOffset largest = rules.getOffset(from);
+        Instant back = null;
+        for (ZoneOffsetTransition change = rules.nextTransition(from); change != null && change.getInstant().isBefore(end);
+             change = rules.nextTransition(change.getInstant())) {
+            if (change.getOffsetAfter().getTotalSeconds() > largest.getTotalSeconds()) {
+                largest = change.getOffsetAfter();
+            }
+            // The duration of an overlap is negative: the local times before it come again for that long after it.
+            if (back == null && change.isOverlap() && change.getInstant().minus(change.getDuration()).isAfter(now)) {
+                back = change.getInstant();
+            }
+        }
+        return back == null ? Optional.empty() : Optional.of(new ClocksBack(back, largest));
+    }
+
+    /**
      * The codec list of a 4.x converter, in the order the 4.x chain applied its parts, inside out (#1478): the base
      * converter, the group prefix when its {@code before-prefix} is true, the date prefix when its {@code before-prefix}
      * is true, {@code prefix}, the group prefix when its {@code before-prefix} is false, the date prefix when its
@@ -946,13 +1031,18 @@ public final class ConfigConverter {
             case "snowflake_friendly" -> {
                 if (snowflake) {
                     Map<String, Object> friendly = new LinkedHashMap<>();
-                    friendly.put("zone", config.get("cosid.snowflake.zone-id", zone().getId()));
+                    String friendlyZone = config.get("cosid.snowflake.zone-id", zone().getId());
+                    friendly.put("zone", friendlyZone);
                     // 4.x did not pad friendly text by default, the 5.0 codec does: written either way (R2-parity-03).
                     friendly.put("pad-start", config.bool(prefix + ".friendly.pad-start", false));
                     codec.add(Map.of("friendly", friendly));
                     if (config.get("cosid.snowflake.zone-id") == null) {
                         report.add(prefix + ": the friendly codec used the server's default time zone; it is " + zone().getId() + " now (--zone)");
                     }
+                    clocksBack(friendlyZone).ifPresent(clocks -> report.add(prefix + ": " + friendlyZone + " sets its clocks back, next at " + clocks.back()
+                        + ": two ids can have the same friendly text in the hour that comes twice, as in 4.x; the numeric id stays unique. Where the text is"
+                        + " a key, set the zone to the fixed offset " + clocks.largest() + ", the largest it has, and read texts written before with the old"
+                        + " zone: with the new one, some decode to other ids"));
                 } else {
                     report.add(prefix + ".type = snowflake_friendly: only snowflake ids have a friendly form; dropped");
                 }
@@ -1068,7 +1158,22 @@ public final class ConfigConverter {
             case "radix36" -> generator.put("codec", List.of(Map.of("radix", Map.of("radix", 36))));
             case "friendly" -> {
                 Map<String, Object> friendly = new LinkedHashMap<>();
-                friendly.put("zone", config.get("cosid.generator.zone-id", zone().getId()));
+                boolean ofServers = config.get("cosid.generator.zone-id", "").isEmpty();
+                String zone = ofServers ? zone().getId() : config.get("cosid.generator.zone-id");
+                if (ofServers) {
+                    report.add("cosid.generator.type = friendly: without cosid.generator.zone-id 4.x wrote the local time of its servers, and the text is the"
+                        + " whole id; the zone taken for theirs is " + zone + " (--zone, or else that of this machine). If they ran in another one, convert"
+                        + " again with --zone <their zone>, the one furthest ahead of several: in a zone behind theirs 5.0 writes texts of 4.x again");
+                }
+                Optional<ClocksBack> clocks = clocksBack(zone);
+                friendly.put("zone", clocks.map(back -> back.largest().getId()).orElse(zone));
+                clocks.ifPresent(back -> report.add("cosid.generator.type = friendly: its zone " + zone + (ofServers
+                    ? " (the server's default, --zone)" : "") + " sets its clocks back, next at " + back.back() + ", and two ids can have the same text in the"
+                    + " hour that comes twice. The text is the only form of these ids, so 5.0 refuses the zone; written as the fixed offset " + back.largest()
+                    + ", the largest it has: no new text is one 4.x wrote in that zone. While the zone is at a smaller offset (in winter), the text shows a time"
+                    + " ahead of the wall clock, and a 4.x text written then decodes to a time as much too early. Should you go back to 4.x, set its"
+                    + " cosid.generator.zone-id to " + back.largest() + " first (in quotes in YAML, without them in .properties): in " + zone
+                    + " it can write texts of 5.0 again"));
                 if (!config.bool("cosid.generator.pad-start", true)) {
                     friendly.put("pad-start", false);
                 }

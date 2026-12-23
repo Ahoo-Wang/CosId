@@ -162,6 +162,7 @@ cosid:
 ```
 
 - 每个服务对 `global-ids` 使用相同的存储、`bits`、`tolerance` 与 `slot-offset`；第一个启动的服务把它们记录下来，取值不同的服务启动失败。
+- 使用 `friendly` 文本时，每个服务还要设置相同的 `zone`（固定偏移量）。这一点没有任何检查：槽位转到时区靠后的服务时，可能重复 ID（[原因](../../reference/config/generators.md#friendly-的时区)）。
 - `bits` 按所有服务合计的 Pod 数计算，含滚动发布的 surge。cosid80 的节点号有 20 位，可以调大。
 - 受限的 cosid-server 令牌要同时列出两个命名空间。
 - 其他语言的客户端，或发号很少的客户端，可以调用 cosid-server 的 `/ids`，而不必自己持有 machine（见[服务端](../server.md)）。

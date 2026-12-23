@@ -470,7 +470,7 @@ class ConfigBindingTest {
         Legacy4x legacy = new Legacy4x(FlatConfig.load(MigrationScenarioTest.resource("config/edge/input.yaml")));
         assertThat(legacy.cosidGeneratorName(), is("cosid80"));
         Path expected = MigrationScenarioTest.resource("config/edge/expected.yaml");
-        List<LayoutCheck> checks = Migration.layouts(legacy, expected, System.currentTimeMillis());
+        List<LayoutCheck> checks = Migration.layouts(legacy, FlatConfig.load(expected), System.currentTimeMillis());
         assertThat(checks.stream().map(LayoutCheck::generator).toList(), is(List.of(Legacy4x.DEFAULT, "cosid", "odd", "cosid80")));
         assertThat(checks.stream().allMatch(LayoutCheck::ok), is(true));
     }

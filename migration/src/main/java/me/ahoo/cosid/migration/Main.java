@@ -42,10 +42,13 @@ public final class Main {
           apply   --plan plan.json --confirm-stopped [--observe 2m] [--gap 0] [--source-skew 10s] [--no-seal-source]
                   [--seal-gap 1099511627776] [--result apply-result.json] [--layout-config ..] [--target-config ..]
                   [--allow-unmigrated <4.x key>]...
+                  [--confirm-exclusive <4.x namespace>]...   (a segment namespace other than cosid.namespace: no service
+                                         but those config converts with this apply result takes ids from the segments
+                                         kept there)
                   [--from-option k=v]... [--to-option k=v]...
           verify  --plan plan.json --result apply-result.json [--from-option k=v]... [--to-option k=v]...
           config  --input application.yaml --result apply-result.json --output application-5.yaml [--zone Asia/Shanghai]
-                  [--allow-new <generator>]...
+                  [--allow-new <generator>]... [--confirm-exclusive <4.x namespace>]...   (what the result does not record)
           purge   --to <5.0 store> --namespace <ns> --before <period> (--confirm-stopped | --dry-run) [--to-option k=v]...
 
         Stores: jdbc:<url> (options user, password), redis://host:port (option cluster=true), mongodb://host/
@@ -101,13 +104,14 @@ public final class Main {
                 case "apply" -> {
                     Args options = Args.parse(rest, Set.of("confirm-stopped", "no-seal-source"), Set.of("plan", "confirm-stopped", "observe", "gap",
                         "source-skew", "no-seal-source", "seal-gap", "result", "from-option", "to-option", "layout-config", "target-config", "allow-unmigrated",
-                        "machine-from-option", "machine-to-option"));
+                        "machine-from-option", "machine-to-option", "confirm-exclusive"));
                     migration.apply(new Migration.ApplyOptions(options.path("plan", "plan.json"), options.flag("confirm-stopped"),
                         options.duration("observe", Migration.DEFAULT_OBSERVE), options.number("gap", 0),
                         options.duration("source-skew", Migration.DEFAULT_SOURCE_SKEW), !options.flag("no-seal-source"),
                         options.number("seal-gap", Migration.DEFAULT_SEAL_GAP), options.path("result", "apply-result.json"),
                         options.pairs("from-option"), options.pairs("to-option"), options.path("layout-config"), options.path("target-config"),
-                        Set.copyOf(options.all("allow-unmigrated")), options.pairs("machine-from-option"), options.pairs("machine-to-option")));
+                        Set.copyOf(options.all("allow-unmigrated")), options.pairs("machine-from-option"), options.pairs("machine-to-option"),
+                        Set.copyOf(options.all("confirm-exclusive"))));
                     return 0;
                 }
                 case "verify" -> {
@@ -118,10 +122,11 @@ public final class Main {
                     return problems.isEmpty() ? 0 : 1;
                 }
                 case "config" -> {
-                    Args options = Args.parse(rest, Set.of(), Set.of("input", "result", "output", "zone", "allow-new"));
+                    Args options = Args.parse(rest, Set.of(), Set.of("input", "result", "output", "zone", "allow-new", "confirm-exclusive"));
                     String zone = options.get("zone");
                     migration.config(new Migration.ConfigOptions(Path.of(options.required("input")), options.path("result"),
-                        Path.of(options.required("output")), zone == null ? null : ZoneId.of(zone), Set.copyOf(options.all("allow-new"))));
+                        Path.of(options.required("output")), zone == null ? null : ZoneId.of(zone), Set.copyOf(options.all("allow-new")),
+                        Set.copyOf(options.all("confirm-exclusive"))));
                     return 0;
                 }
                 case "purge" -> {

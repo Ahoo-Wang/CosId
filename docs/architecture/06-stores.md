@@ -99,6 +99,14 @@ SQL Server 用 `nvarchar` / `nchar` 加 `collate Latin1_General_100_BIN2`,`seale
 退路 `options.fetchPlan=transaction`(4.x `fetch-plan=transaction`,`FetchPlan.TRANSACTION`):同一事务内 `update … set next_value = next_value + ?`(新 key 时 `insert`),再读该行;行锁保证读到的就是写入的值,
 不依赖连接状态,适用于 SQL 代理与读写分离(事务留在主库)。多一次往返。默认 `statement`。迁移工具对 4.x 源的封存与 5.0 目标的抬升同样校验读回值,不一致即报错并提示直连主库。
 
+**自动提交(恢复 4.1.1 的承诺)**:store 自行提交自己的写入,与连接池交出连接时的模式无关。以下语句都按自动提交编写(CAS 循环要读到他人的最新写入,重复键不能中止 PostgreSQL 的事务,`JdbcSession.transaction` 自己开启事务),
+所以 `Jdbc.run` 对 `autoCommit=false` 的连接先 `setAutoCommit(true)`,操作结束(包括失败)后恢复 `false`,而不是在末尾 `commit`。自动提交的连接只多两次 `getAutoCommit()`,没有额外分配(D21)。
+切换抛出异常或没有生效时,操作在写入之前以 `JdbcStoreException` 失败,不重试。工作完成后再读一次 `getAutoCommit()`:JTA 连接可能到第一条语句才加入事务,惰性连接到那时才显示物理连接的模式,
+此时为 `false` 说明写入没有提交,操作同样失败,结果不发出,最多留下空洞。工作已完成而恢复失败时操作同样失败,调用方当作响应丢失处理,重试最多留下空洞。
+已发出的 ID 不能回滚,所以数据源不得加入调用方的事务:Spring 的 `TransactionAwareDataSourceProxy`(按类名识别,含子类,以及 `DataSource.isWrapperFor` 声明包装了它的数据源)在创建 store 时以 `IllegalArgumentException` 拒绝,
+`spring/autoconfigure` 则对这种 bean 取其目标数据源。JTA 数据源不受支持:连接显示自动提交已关闭时操作失败,但加入事务后仍报告自动提交的连接无法识别,调用方回滚会使 ID 重复。
+其他交出调用方事务连接的数据源(如与事务管理器共用的 `SingleConnectionDataSource`)与 `autoCommit=false` 的连接池无法区分,切换会提交调用方的事务,只能由文档禁止。
+
 槽位:
 - 命名空间首次使用时幂等预建 `limit` 行(MySQL `insert ignore`;PostgreSQL `on conflict do nothing`;SQL Server `merge`;H2 `merge`)。
 - `acquire` 按 05 §2.1 的顺序逐个尝试,走 CAS 路径(R2 裁定,往返次数不多于 4.x):
@@ -136,6 +144,9 @@ public interface RedisScripts {
 - 存储时钟:Lua 内 `redis.call('TIME')`。Redis 7 只使用脚本效果复制,`TIME` 可以安全使用。
 - `WAIT` 默认 auto:启动时读取 `INFO replication`,有副本时每次写操作后执行 `WAIT 1 timeout`,未确认则操作失败。
   `WAIT` 在 store 自建的专用连接上执行,不会阻塞用户注入的多路复用连接。
+  `WAIT` 只统计它自己那条物理连接的写入:脚本应答之后、`WAIT` 应答之前连接断开时,Lettuce 会在新连接上重放 `WAIT`,这个应答不算确认,操作以"结果未知"失败:
+  failover 后应答来自另一台可能没有这次写入的服务器;同一主节点上,Redis 7.2 起只看该连接的最后一次写入,新连接没有写入,会立即误答(7.2 之前握手已更新偏移量,仍会等待这次写入)。
+  store 每次调用都监听连接断开事件;主从连接与 `MultiDbClient` 的连接切换时不通知,所以拒绝在其上执行 `WAIT`。脚本应答之前断开则不算:脚本与 `WAIT` 都在新连接上执行。
 - 文档声明:Redis 后端的唯一性以"已确认的写入不会丢失"为前提,即单节点开启 AOF `appendfsync always`,或者 `WAIT` 覆盖所有副本。
   在异步复制下发生 failover 时,号段与租约的写入都可能丢失,进而产生重复 ID。对唯一性要求严格的场景推荐 JDBC 或 ZooKeeper。
   客户端只在写入被确认后才使用新的区间或 ceiling。

@@ -13,7 +13,9 @@
 
 package me.ahoo.cosid.migration;
 
+import io.lettuce.core.RedisChannelHandler;
 import io.lettuce.core.RedisClient;
+import io.lettuce.core.RedisConnectionStateListener;
 import io.lettuce.core.RedisURI;
 import io.lettuce.core.ScanArgs;
 import io.lettuce.core.ScanIterator;
@@ -42,10 +44,10 @@ public final class RedisConnection implements AutoCloseable {
     private final AutoCloseable connection;
     private final RedisClusterCommands<String, String> commands;
     private final boolean cluster;
-    private final Function<String, RedisCommands<String, String>> nodeOf;
+    private final Function<String, StatefulRedisConnection<String, String>> nodeOf;
 
     RedisConnection(AutoCloseable client, AutoCloseable connection, RedisClusterCommands<String, String> commands, boolean cluster,
-                            Function<String, RedisCommands<String, String>> nodeOf) {
+                            Function<String, StatefulRedisConnection<String, String>> nodeOf) {
         this.client = client;
         this.connection = connection;
         this.commands = commands;
@@ -78,8 +80,7 @@ public final class RedisConnection implements AutoCloseable {
         RedisClient client = RedisClient.create(uri);
         try {
             StatefulRedisConnection<String, String> connection = client.connect();
-            RedisCommands<String, String> sync = connection.sync();
-            return new RedisConnection(client::shutdown, connection, sync, false, key -> sync);
+            return new RedisConnection(client::shutdown, connection, connection.sync(), false, key -> connection);
         } catch (RuntimeException e) {
             client.shutdown();
             throw e;
@@ -87,12 +88,12 @@ public final class RedisConnection implements AutoCloseable {
     }
 
     /** Resolves the primary node connection for {@code key} in a Redis Cluster. */
-    static RedisCommands<String, String> clusterNode(StatefulRedisClusterConnection<String, String> connection, String key) {
+    static StatefulRedisConnection<String, String> clusterNode(StatefulRedisClusterConnection<String, String> connection, String key) {
         RedisClusterNode node = connection.getPartitions().getPartitionBySlot(SlotHash.getSlot(key));
         if (node == null) {
             throw new IllegalStateException("No Redis Cluster node serves the key " + key);
         }
-        return connection.getConnection(node.getNodeId()).sync();
+        return connection.getConnection(node.getNodeId());
     }
 
     /**
@@ -105,18 +106,6 @@ public final class RedisConnection implements AutoCloseable {
     }
 
     /**
-     * The synchronous commands of the connection a write of {@code key} goes over, which {@link #replicated} waits on:
-     * in a cluster the connection to the primary of the key's slot (R2-mig-03). {@code WAIT} counts the writes of its
-     * own connection only, and the routing connection of {@link #commands()} is another one there.
-     *
-     * @param key the key to write
-     * @return the commands
-     */
-    public RedisCommands<String, String> commandsFor(String key) {
-        return nodeOf.apply(key);
-    }
-
-    /**
      * Whether this is a Redis Cluster connection.
      *
      * @return true for a cluster
@@ -126,34 +115,53 @@ public final class RedisConnection implements AutoCloseable {
     }
 
     /**
-     * Waits until a replica holds the writes of this connection to the node of {@code key} ({@code WAIT 1}), as the
-     * 5.0 runtime does with {@code wait=auto} (R1-mig-02): a seal or a raise that a failover lost would let 5.0 issue
-     * values that 4.x issued. Nothing to wait for when the node has no replica.
+     * Runs a write of {@code key} and waits until a replica holds it ({@code WAIT 1}), as the 5.0 runtime does with
+     * {@code wait=auto} (R1-mig-02): a seal or a raise that a failover lost would let 5.0 issue values that 4.x issued.
+     * Nothing to wait for when the node has no replica.
      *
-     * @param key the key just written
-     * @throws IllegalStateException if the node has a replica and none acknowledged within {@link #WAIT_TIMEOUT}
+     * <p>{@code WAIT} counts the writes of its own physical connection only. So both run on one connection, in a cluster
+     * the one to the primary of the key's slot (R2-mig-03), and the write fails when that connection is lost before the
+     * {@code WAIT} is answered: Lettuce sends what was pending again on a new connection, maybe to another server, and
+     * the answer there says nothing about the write.
+     *
+     * @param key   the key to write
+     * @param rerun what running the step again does with a write that may have been made, for the operator
+     * @param write the write, on the commands of the connection to the node of the key
+     * @param <T>   the result of the write
+     * @return the result of the write
+     * @throws IllegalStateException if the node has a replica and none acknowledged within {@link #WAIT_TIMEOUT}, or if
+     *                               the connection was lost
      */
-    public void replicated(String key) {
-        replicated(commandsFor(key), key);
+    public <T> T replicated(String key, String rerun, Function<RedisCommands<String, String>, T> write) {
+        StatefulRedisConnection<String, String> node = nodeOf.apply(key);
+        Drops drops = new Drops();
+        node.addListener(drops);
+        try {
+            RedisCommands<String, String> commands = node.sync();
+            T result = write.apply(commands);
+            boolean replica = connectedReplicas(commands.info("replication")) > 0;
+            boolean acknowledged = !replica || commands.waitForReplication(1, WAIT_TIMEOUT.toMillis()) > 0;
+            if (drops.seen || !node.isOpen()) {
+                throw new IllegalStateException("The connection to Redis was lost during the write of [" + key + "]: whether it was made, and whether a"
+                    + " replica has it, is unknown, and the migration stops; check Redis and run the step again: " + rerun);
+            }
+            if (!acknowledged) {
+                throw new IllegalStateException("The write of [" + key + "] reached no replica within " + WAIT_TIMEOUT
+                    + ": the migration stops, since a failover now would lose it; check the replication and run the step again: " + rerun);
+            }
+            return result;
+        } finally {
+            node.removeListener(drops);
+        }
     }
 
-    /**
-     * Waits until a replica holds the writes sent on {@code node} ({@code WAIT 1}), guaranteeing the write and its
-     * {@code WAIT} execute on the exact same node connection even if cluster partitions refresh in between. Nothing to
-     * wait for when the node has no replica.
-     *
-     * @param node the node connection that ran the write
-     * @param key  the key just written, for diagnostics
-     * @throws IllegalStateException if the node has a replica and none acknowledged within {@link #WAIT_TIMEOUT}
-     */
-    public void replicated(RedisCommands<String, String> node, String key) {
-        if (connectedReplicas(node.info("replication")) == 0) {
-            return;
-        }
-        long acknowledged = node.waitForReplication(1, WAIT_TIMEOUT.toMillis());
-        if (acknowledged < 1) {
-            throw new IllegalStateException("The write of [" + key + "] reached no replica within " + WAIT_TIMEOUT
-                + ": the migration stops, since a failover now would lose it; check the replication and run the step again");
+    /** Sees the connection drop: Lettuce reports it before it schedules the reconnect, so before anything is sent again. */
+    private static final class Drops implements RedisConnectionStateListener {
+        private volatile boolean seen;
+
+        @Override
+        public void onRedisDisconnected(RedisChannelHandler<?, ?> connection) {
+            seen = true;
         }
     }
 

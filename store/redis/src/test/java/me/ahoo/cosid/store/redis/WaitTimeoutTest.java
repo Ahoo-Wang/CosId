@@ -54,7 +54,12 @@ class WaitTimeoutTest {
         @SuppressWarnings("unchecked")
         StatefulRedisConnection<String, String> connection = (StatefulRedisConnection<String, String>) Proxy.newProxyInstance(
             WaitTimeoutTest.class.getClassLoader(), new Class<?>[] {StatefulRedisConnection.class},
-            (proxy, method, args) -> "async".equals(method.getName()) ? async : null);
+            (proxy, method, args) -> switch (method.getName()) {
+                case "async" -> async;
+                case "isOpen" -> true;
+                case "addListener", "removeListener" -> null;
+                default -> throw new UnsupportedOperationException(method.getName());
+            });
         assertEquals(REPLY, LettuceRedisScripts.of(connection, timeout, 1).eval("sha", "script", List.of("{ns/a}"), List.of("1")));
         return waits;
     }

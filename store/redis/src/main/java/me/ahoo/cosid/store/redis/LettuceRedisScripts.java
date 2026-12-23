@@ -13,9 +13,11 @@
 
 package me.ahoo.cosid.store.redis;
 
+import io.lettuce.core.RedisChannelHandler;
 import io.lettuce.core.RedisCommandExecutionException;
 import io.lettuce.core.RedisCommandTimeoutException;
 import io.lettuce.core.RedisConnectionException;
+import io.lettuce.core.RedisConnectionStateListener;
 import io.lettuce.core.RedisException;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisNoScriptException;
@@ -26,6 +28,7 @@ import io.lettuce.core.cluster.SlotHash;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.cluster.api.async.RedisClusterAsyncCommands;
 import io.lettuce.core.cluster.models.partitions.RedisClusterNode;
+import io.lettuce.core.masterreplica.StatefulRedisMasterReplicaConnection;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +43,7 @@ import java.util.TreeMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
@@ -50,6 +54,10 @@ import java.util.function.Supplier;
  * that ran the script) and fails with {@link RedisStoreException} when fewer replicas acknowledged. {@code WAIT}
  * blocks the connection it runs on, so give this class a connection of its own, never a shared multiplexed one: the
  * {@link RedisStoreProvider} does.
+ *
+ * <p>A call whose connection drops after the script and before the {@code WAIT} is answered fails too, whatever
+ * {@code WAIT} answers: Lettuce replays it on the connection it opens next, and there the answer does not vouch for the
+ * write. Whether a replica has it is unknown.
  *
  * <p>In a cluster with replicas to wait for, the script runs on the connection to the node of its keys, which bypasses
  * Lettuce's routing: a {@code MOVED} or {@code ASK} reply, which Redis gives instead of running the script, is followed
@@ -84,11 +92,18 @@ public final class LettuceRedisScripts implements RedisScripts {
      * @param timeout    how long a call waits for each reply, and the {@code WAIT} timeout
      * @param replicas   how many replicas must acknowledge each write; 0 runs no {@code WAIT}
      * @return the scripts
+     * @throws IllegalArgumentException with replicas to wait for on a master/replica connection or on one of a
+     *                                  {@code MultiDbClient}, which do not tell when they go on with another connection
      */
     public static LettuceRedisScripts of(StatefulRedisConnection<String, String> connection, Duration timeout, int replicas) {
         Objects.requireNonNull(connection, "connection");
-        Target target = new Target(connection.async(), connection.async(), false);
-        return new LettuceRedisScripts(Targets.fixed(target), timeout, replicas);
+        // The connections of a MultiDbClient are told by their package: older Lettuce versions do not have them.
+        if (replicas > 0 && (connection instanceof StatefulRedisMasterReplicaConnection
+            || connection.getClass().getName().startsWith("io.lettuce.core.failover."))) {
+            throw new IllegalArgumentException("WAIT " + replicas + " needs a connection to the primary itself: a master/replica or multi-database"
+                + " connection does not tell when it goes on with another one. Connect to the primary, or set wait to off (0 replicas)");
+        }
+        return new LettuceRedisScripts(Targets.fixed(Target.on(connection, false)), timeout, replicas);
     }
 
     /**
@@ -120,7 +135,7 @@ public final class LettuceRedisScripts implements RedisScripts {
         Objects.requireNonNull(refreshTopology, "refreshTopology");
         if (replicas == 0) {
             // No WAIT: let the cluster connection route the script, and follow MOVED redirects.
-            Target routed = new Target(connection.async(), connection.async(), false);
+            Target routed = new Target(null, connection.async(), connection.async(), false);
             return new LettuceRedisScripts(Targets.fixed(routed), timeout, replicas);
         }
         // WAIT counts the replicas that acknowledged the writes of the connection it runs on, so the script and its WAIT
@@ -140,7 +155,7 @@ public final class LettuceRedisScripts implements RedisScripts {
                     refresh(refreshTopology);
                     throw new RedisStoreException("Redis failed: " + e.getMessage(), e);
                 }
-                return new Target(nodeConnection.async(), nodeConnection.async(), false);
+                return Target.on(nodeConnection, false);
             }
 
             @Override
@@ -149,8 +164,7 @@ public final class LettuceRedisScripts implements RedisScripts {
                     // The slot moved for good: later calls find its node in the refreshed topology.
                     refresh(refreshTopology);
                 }
-                StatefulRedisConnection<String, String> nodeConnection = connection.getConnection(redirect.host(), redirect.port());
-                return new Target(nodeConnection.async(), nodeConnection.async(), redirect.ask());
+                return Target.on(connection.getConnection(redirect.host(), redirect.port()), redirect.ask());
             }
 
             @Override
@@ -228,11 +242,9 @@ public final class LettuceRedisScripts implements RedisScripts {
         // Every store script names keys, and they share a hash tag: the first one picks the node.
         Target target = targets.of(keys.get(0));
         try {
-            List<Object> reply;
             for (int redirects = 0; ; redirects++) {
                 try {
-                    reply = script(target, sha, script, keyArray, argArray);
-                    break;
+                    return run(target, sha, script, keyArray, argArray);
                 } catch (RedisStoreException e) {
                     // MOVED and ASK: Redis did not run the script, so running it where they point is safe.
                     Optional<Redirect> redirect = Redirect.of(e.getCause());
@@ -242,13 +254,6 @@ public final class LettuceRedisScripts implements RedisScripts {
                     target = targets.redirected(redirect.get());
                 }
             }
-            if (replicas > 0) {
-                long acknowledged = await(target.server().waitForReplication(replicas, waitMillis(timeout)), timeout.multipliedBy(2));
-                if (acknowledged < replicas) {
-                    throw new RedisStoreException("The write was acknowledged by " + acknowledged + " of " + replicas + " replicas within " + timeout);
-                }
-            }
-            return reply;
         } catch (RedisStoreException e) {
             if (isConnectionFailure(e.getCause())) {
                 targets.onConnectionFailure();
@@ -290,19 +295,43 @@ public final class LettuceRedisScripts implements RedisScripts {
         return timeout.getNano() % 1_000_000 == 0 ? millis : millis + 1;
     }
 
-    /** Runs the script by digest, by text on {@code NOSCRIPT}; after {@code ASKING} on a target of an {@code ASK}. */
-    private List<Object> script(Target target, String sha, String script, String[] keys, String[] args) {
-        try {
-            return asking(target, () -> target.scripts().evalsha(sha, ScriptOutputType.MULTI, keys, args));
-        } catch (RedisNoScriptException e) {
-            return asking(target, () -> target.scripts().eval(script, ScriptOutputType.MULTI, keys, args));
+    /** Runs the script and, with replicas to wait for, its {@code WAIT}, both on the one physical connection of the target. */
+    private List<Object> run(Target target, String sha, String script, String[] keys, String[] args) {
+        if (replicas == 0) {
+            return script(target, sha, script, keys, args, sent -> {
+            });
+        }
+        try (ConnectionWatch watch = ConnectionWatch.on(target.connection())) {
+            List<Object> reply = script(target, sha, script, keys, args, watch::sent);
+            long acknowledged = await(target.server().waitForReplication(replicas, waitMillis(timeout)), timeout.multipliedBy(2));
+            if (watch.lost()) {
+                throw new RedisStoreException("The connection to Redis was lost before WAIT " + replicas
+                    + " confirmed the write: whether a replica has it is unknown");
+            }
+            if (acknowledged < replicas) {
+                throw new RedisStoreException("The write was acknowledged by " + acknowledged + " of " + replicas + " replicas within " + timeout);
+            }
+            return reply;
         }
     }
 
-    private List<Object> asking(Target target, Supplier<RedisFuture<List<Object>>> command) {
+    /**
+     * Runs the script by digest, by text on {@code NOSCRIPT}; after {@code ASKING} on a target of an {@code ASK}.
+     * {@code sent} gets the reply to come.
+     */
+    private List<Object> script(Target target, String sha, String script, String[] keys, String[] args, Consumer<RedisFuture<?>> sent) {
+        try {
+            return asking(target, () -> target.scripts().evalsha(sha, ScriptOutputType.MULTI, keys, args), sent);
+        } catch (RedisNoScriptException e) {
+            return asking(target, () -> target.scripts().eval(script, ScriptOutputType.MULTI, keys, args), sent);
+        }
+    }
+
+    private List<Object> asking(Target target, Supplier<RedisFuture<List<Object>>> command, Consumer<RedisFuture<?>> sent) {
         // ASKING holds for the next command of the connection: both are sent before either reply is awaited.
         RedisFuture<String> asking = target.asking() ? target.server().asking() : null;
         RedisFuture<List<Object>> reply = command.get();
+        sent.accept(reply);
         if (asking != null) {
             await(asking, timeout);
         }
@@ -338,11 +367,74 @@ public final class LettuceRedisScripts implements RedisScripts {
     /**
      * Where one call runs: the script and its {@code WAIT}, on the same connection.
      *
-     * @param scripts runs the script
-     * @param server  runs {@code WAIT}, and {@code ASKING}
-     * @param asking  whether the script runs after {@code ASKING}: the target of an {@code ASK}
+     * @param connection the connection to one node, watched while {@code WAIT} is pending; null for the routing
+     *                   connection of a cluster, which runs no {@code WAIT}
+     * @param scripts    runs the script
+     * @param server     runs {@code WAIT}, and {@code ASKING}
+     * @param asking     whether the script runs after {@code ASKING}: the target of an {@code ASK}
      */
-    private record Target(RedisScriptingAsyncCommands<String, String> scripts, RedisClusterAsyncCommands<String, String> server, boolean asking) {
+    private record Target(StatefulRedisConnection<String, String> connection, RedisScriptingAsyncCommands<String, String> scripts,
+                          RedisClusterAsyncCommands<String, String> server, boolean asking) {
+        static Target on(StatefulRedisConnection<String, String> connection, boolean asking) {
+            return new Target(connection, connection.async(), connection.async(), asking);
+        }
+    }
+
+    /**
+     * Tells whether a connection was lost between the reply of a script and the one of its {@code WAIT}. After a drop
+     * Lettuce connects again and replays what was pending, {@code WAIT} included. {@code WAIT} looks at the offset its own
+     * connection left on the server it is connected to. After a failover that is another server, which may never have had
+     * the write. On the same primary Redis 7.2 and later look at the last write of the connection, and the new one has none:
+     * it is answered at once. Before 7.2 the handshake sets the offset, so there {@code WAIT} still waits for the write; which
+     * of these it was is not to be seen here, so no such answer counts.
+     *
+     * <p>Lettuce reports the disconnect before it schedules the reconnect, so {@link #lost} knows of it before a replayed
+     * {@code WAIT} is answered. A cluster node connection that is closed hands what it buffered to the cluster connection,
+     * which sends it to another one, maybe before the event: {@code isOpen} is false by then.
+     *
+     * <p>A drop before the script was answered does not count, such as the one of an idle connection that the client
+     * notices when it sends the script: the script is sent again, writes again, and its {@code WAIT} runs on the
+     * connection that answered it.
+     */
+    private static final class ConnectionWatch implements RedisConnectionStateListener, AutoCloseable {
+        private final StatefulRedisConnection<String, String> connection;
+        private volatile boolean disconnected;
+
+        private ConnectionWatch(StatefulRedisConnection<String, String> connection) {
+            this.connection = connection;
+        }
+
+        static ConnectionWatch on(StatefulRedisConnection<String, String> connection) {
+            ConnectionWatch watch = new ConnectionWatch(connection);
+            connection.addListener(watch);
+            return watch;
+        }
+
+        /** Forgets the drops before the reply of {@code script}; to be called right after it was sent. */
+        void sent(RedisFuture<?> script) {
+            Thread caller = Thread.currentThread();
+            script.thenAccept(reply -> {
+                // The event loop that read the reply runs this, and reports a later drop of the connection only after it. The
+                // calling thread runs it when the reply was there already: a drop may have followed it, so all of them count.
+                if (Thread.currentThread() != caller) {
+                    disconnected = false;
+                }
+            });
+        }
+
+        @Override
+        public void onRedisDisconnected(RedisChannelHandler<?, ?> handler) {
+            disconnected = true;
+        }
+
+        boolean lost() {
+            return disconnected || !connection.isOpen();
+        }
+
+        @Override
+        public void close() {
+            connection.removeListener(this);
+        }
     }
 
     /** The targets of the calls: by the key's slot, and where a redirect points. */

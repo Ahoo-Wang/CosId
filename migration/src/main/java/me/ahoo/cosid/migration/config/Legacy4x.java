@@ -27,6 +27,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.function.BiConsumer;
 
 /**
  * What the migration needs from a 4.x {@code cosid.*} configuration ({@code --layout-config}, {@code config --input}):
@@ -44,6 +45,7 @@ public final class Legacy4x {
     public static final int DEFAULT_MACHINE_BIT = 10;
     /** The 5.0 named machine of the shared {@code cosid.generator.namespace} (D37). */
     public static final String GENERATOR_MACHINE = "generator";
+    private static final String SEGMENT_SHARE_KEY = "cosid.segment.share";
     private final FlatConfig config;
 
     public Legacy4x(FlatConfig config) {
@@ -166,6 +168,18 @@ public final class Legacy4x {
     }
 
     /**
+     * The 5.0 generator that continues a 4.x segment.
+     *
+     * @param sourceName the 4.x segment name
+     * @param renames    the renames of the apply result; null for none
+     * @return the generator name
+     */
+    public String generatorOf(String sourceName, Map<String, String> renames) {
+        String renamed = renames == null ? null : renames.get(sourceName);
+        return renamed != null ? renamed : renames().getOrDefault(sourceName, sourceName);
+    }
+
+    /**
      * The snowflake generators: 5.0 name to the canonical key prefix of their 4.x definition.
      *
      * @return the generators, share first
@@ -190,15 +204,25 @@ public final class Legacy4x {
      */
     public Map<String, String> segments() {
         Map<String, String> generators = new LinkedHashMap<>();
+        eachSegment((name, prefix) -> generators.put(prefix.equals(SEGMENT_SHARE_KEY) ? segmentShareName() : name, prefix));
+        return generators;
+    }
+
+    /**
+     * Every segment definition, share first, as 4.x counts it. Unlike in {@link #segments()} none hides another: a provider
+     * named {@code default} takes the 5.0 name of the share, whose counter 4.x keeps all the same.
+     *
+     * @param definition takes the 4.x segment name and the canonical key prefix of the definition
+     */
+    void eachSegment(BiConsumer<String, String> definition) {
         if (segmentShare()) {
-            generators.put(segmentShareName(), "cosid.segment.share");
+            definition.accept(SHARE, SEGMENT_SHARE_KEY);
         }
         if (segmentEnabled()) {
             for (String name : config.names("cosid.segment.provider")) {
-                generators.put(name, FlatConfig.childKey("cosid.segment.provider", name));
+                definition.accept(name, FlatConfig.childKey("cosid.segment.provider", name));
             }
         }
-        return generators;
     }
 
     /**
@@ -290,14 +314,30 @@ public final class Legacy4x {
      */
     public Map<String, String> groupPatterns() {
         Map<String, String> patterns = new LinkedHashMap<>();
-        segments().forEach((name, prefix) -> {
-            // As written: the blanks of a pattern formatted every 4.x group key.
-            String pattern = config.text(prefix + ".group.pattern");
-            if (period(prefix) != null && pattern != null && !pattern.isEmpty()) {
-                patterns.put(name, pattern);
+        segments().forEach((name, prefix) -> groupPattern(prefix).ifPresent(pattern -> patterns.put(name, pattern)));
+        return patterns;
+    }
+
+    /**
+     * The group patterns of the grouped segments kept in one namespace of their own, for the plan of that namespace itself.
+     *
+     * @param namespace the 4.x namespace
+     * @return the patterns by 4.x segment name: the 5.0 names are those of that namespace, not of this service
+     */
+    public Map<String, String> groupPatternsIn(String namespace) {
+        Map<String, String> patterns = new LinkedHashMap<>();
+        eachSegment((name, prefix) -> {
+            if (ownNamespace(prefix).filter(namespace::equals).isPresent()) {
+                groupPattern(prefix).ifPresent(pattern -> patterns.put(name, pattern));
             }
         });
         return patterns;
+    }
+
+    private Optional<String> groupPattern(String prefix) {
+        // As written: the blanks of a pattern formatted every 4.x group key.
+        String pattern = config.text(prefix + ".group.pattern");
+        return period(prefix) == null || pattern == null || pattern.isEmpty() ? Optional.empty() : Optional.of(pattern);
     }
 
     /**
@@ -312,8 +352,7 @@ public final class Legacy4x {
         Map<String, Set<String>> extra = new TreeMap<>();
         generatorNamespace().ifPresent(namespace -> extra.computeIfAbsent(namespace, key -> new TreeSet<>()));
         snowflakes().forEach((name, prefix) -> ownNamespace(prefix).ifPresent(namespace -> extra.computeIfAbsent(namespace, key -> new TreeSet<>())));
-        segments().forEach((name, prefix) -> ownNamespace(prefix).ifPresent(namespace -> extra.computeIfAbsent(namespace, key -> new TreeSet<>())
-            .add(prefix.equals("cosid.segment.share") ? SHARE : name)));
+        eachSegment((name, prefix) -> ownNamespace(prefix).ifPresent(namespace -> extra.computeIfAbsent(namespace, key -> new TreeSet<>()).add(name)));
         return extra;
     }
 
@@ -379,9 +418,25 @@ public final class Legacy4x {
         return name;
     }
 
-    private Optional<String> ownNamespace(String prefix) {
+    Optional<String> ownNamespace(String prefix) {
         String namespace = config.get(prefix + ".namespace");
         return namespace == null || namespace.isBlank() || namespace.equals(namespace()) ? Optional.empty() : Optional.of(namespace);
+    }
+
+    /**
+     * What becomes of the segments 4.x counts in a namespace of their own, for messages. A 5.0 segment has no namespace
+     * but the service's, and services share a 4.x counter through such a namespace: each would then count on its own.
+     *
+     * @param namespace the 4.x namespace of the segments
+     * @param moved     each 4.x key and where 5.0 counts it, {@code shared.order -> shop/order}
+     * @return the text, with what the operator does about it
+     */
+    public static String splitCounters(String namespace, List<String> moved) {
+        return "segments of a namespace of their own, [" + namespace + "]: 5.0 counts them for this service alone (" + String.join(", ", moved)
+            + "). Another service that takes ids from them can then issue the same ids, unless it has the same cosid.namespace and config converts"
+            + " it with the same apply result. If there is no such service, say so with --confirm-exclusive " + namespace + ": apply refuses without"
+            + " it, and so does config when the apply result does not record it. If there is one, take the definitions out of the migration of each"
+            + " service and migrate [" + namespace + "] once on its own (migration guide, \"A segment counter several services share\")";
     }
 
     /**

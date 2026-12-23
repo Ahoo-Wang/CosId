@@ -37,6 +37,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
+import java.util.function.Consumer;
 
 /**
  * {@link RedisScripts} on a Spring Data {@link RedisConnectionFactory} (D6), for a factory without a native Lettuce
@@ -49,6 +50,13 @@ import java.util.Properties;
  * replicas), {@code off} or the replica count. On Redis Cluster the connection that ran the script is not reachable for
  * {@code WAIT}, so a cluster factory needs {@code wait: off}. The factory's own command timeout bounds each command;
  * the store timeout bounds {@code WAIT}.
+ *
+ * <p>Lettuce replays a pending {@code WAIT} on the connection it opens after a drop, where its answer does not vouch for the write. So a call
+ * with a {@code WAIT} on a Lettuce connection fails when the connection was lost before the answer. With a
+ * {@code LettuceConnectionFactory}, a static master/replica one included, every connection of its client is watched: a
+ * drop of any of them during the call fails it. With another factory the {@code LettuceConnection} itself is. A connection
+ * that may change to another one without telling cannot be watched, and the call fails before the script runs: a
+ * master/replica connection of another factory, or of a Sentinel factory with a {@code ReadFrom}.
  */
 public final class SpringDataRedisScripts implements RedisScripts {
     private static final String LETTUCE_CLIENT = "io.lettuce.core.AbstractRedisClient";
@@ -138,20 +146,32 @@ public final class SpringDataRedisScripts implements RedisScripts {
         }
         try (RedisConnection connection = factory.getConnection()) {
             int count = replicas(connection);
-            List<Object> reply = run(connection, sha, script, keys.size(), keysAndArgs);
-            if (count > 0) {
+            if (count == 0) {
+                return run(connection, sha, script, keys.size(), keysAndArgs);
+            }
+            try (ConnectionWatch watch = watch(connection)) {
+                List<Object> reply = run(connection, sha, script, keys.size(), keysAndArgs);
                 Object acknowledged = waitFor(connection, count);
+                if (watch.lost()) {
+                    throw new RedisStoreException("The connection to Redis was lost before WAIT " + count
+                        + " confirmed the write: whether a replica has it is unknown");
+                }
                 long acks = acknowledged instanceof Number number ? number.longValue() : Long.parseLong(String.valueOf(acknowledged));
                 if (acks < count) {
                     throw new RedisStoreException("WAIT " + count + ": only " + acks + " replicas acknowledged within " + timeout);
                 }
+                return reply;
             }
-            return reply;
         } catch (QueryTimeoutException e) {
             throw RedisStoreException.timeout("Redis did not answer in time: " + e.getMostSpecificCause(), e);
         } catch (DataAccessException e) {
             throw new RedisStoreException("Redis failed: " + e.getMostSpecificCause(), e);
         }
+    }
+
+    /** Watches a Lettuce connection until closed; other clients are not watched. */
+    private ConnectionWatch watch(RedisConnection connection) {
+        return ClassUtils.isPresent(LETTUCE_CLIENT, connection.getClass().getClassLoader()) ? LettuceSupport.watch(factory, connection) : ConnectionWatch.NONE;
     }
 
     /** {@code WAIT}; a Lettuce connection needs to be told that the reply is an integer. */
@@ -234,6 +254,17 @@ public final class SpringDataRedisScripts implements RedisScripts {
         return Long.toString(value).getBytes(StandardCharsets.US_ASCII);
     }
 
+    /** Whether the connection was lost since the watch began: {@code WAIT} may then have run on another one than the script. */
+    private interface ConnectionWatch extends AutoCloseable {
+        ConnectionWatch NONE = () -> false;
+
+        boolean lost();
+
+        @Override
+        default void close() {
+        }
+    }
+
     /** Loads Lettuce types only once Lettuce is known to be present on the classpath. */
     private static final class LettuceSupport {
         static Object nativeClient(RedisConnectionFactory factory) {
@@ -260,12 +291,69 @@ public final class SpringDataRedisScripts implements RedisScripts {
             }
         }
 
+        static ConnectionWatch watch(RedisConnectionFactory factory, RedisConnection connection) {
+            if (!(connection instanceof org.springframework.data.redis.connection.lettuce.LettuceConnection lettuce)) {
+                return ConnectionWatch.NONE;
+            }
+            if (factory instanceof org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory lettuceFactory) {
+                // With a ReadFrom, Sentinel's topology updates move the writes to the new primary between two commands, and nothing disconnects.
+                if (lettuceFactory.getSentinelConfiguration() == null || lettuceFactory.getClientConfiguration().getReadFrom().isEmpty()) {
+                    // The client hears of every connection it made; a master/replica connection hears nothing of those it runs on.
+                    io.lettuce.core.AbstractRedisClient client = lettuceFactory.getRequiredNativeClient();
+                    LettuceWatch watch = new LettuceWatch(client::removeListener);
+                    client.addListener(watch);
+                    return watch;
+                }
+            } else if (lettuce.getNativeConnection() instanceof io.lettuce.core.AbstractRedisAsyncCommands<?, ?> commands
+                && commands.getConnection() instanceof io.lettuce.core.api.StatefulRedisConnection<?, ?> physical
+                && !(physical instanceof io.lettuce.core.masterreplica.StatefulRedisMasterReplicaConnection)) {
+                LettuceWatch watch = new LettuceWatch(physical::removeListener);
+                physical.addListener(watch);
+                return watch;
+            }
+            throw new RedisStoreException("WAIT cannot be trusted here: " + factory.getClass().getName() + " gives a Lettuce connection that may change to"
+                + " another one without telling. Give the store a Lettuce RedisClient to the primary (through Sentinel if you use it), or set wait: off");
+        }
+
         static Object waitFor(RedisConnection connection, int count, byte[] millis) {
             if (connection instanceof org.springframework.data.redis.connection.lettuce.LettuceConnection lettuce) {
                 return lettuce.execute("WAIT", new io.lettuce.core.output.IntegerOutput<>(io.lettuce.core.codec.ByteArrayCodec.INSTANCE),
                     bytes(count), millis);
             }
             return connection.execute("WAIT", bytes(count), millis);
+        }
+
+        /**
+         * Lettuce reports a disconnect before it schedules the reconnect, so {@link #lost} knows of it before a replayed
+         * {@code WAIT} is answered. A connect does not count: the script and the {@code WAIT} of a call that begins while
+         * disconnected both run on the connection opened next.
+         */
+        private static final class LettuceWatch implements io.lettuce.core.RedisConnectionStateListener, ConnectionWatch {
+            private final Consumer<io.lettuce.core.RedisConnectionStateListener> remove;
+            private volatile boolean disconnected;
+
+            private LettuceWatch(Consumer<io.lettuce.core.RedisConnectionStateListener> remove) {
+                this.remove = remove;
+            }
+
+            @Override
+            public void onRedisDisconnected(io.lettuce.core.RedisChannelHandler<?, ?> connection) {
+                // Lettuce cancels what is pending on a connection it closes itself and replays nothing, so that does not count:
+                // it closes the ones that only looked up the master/replica topology while the first call may run already.
+                if (!connection.isClosed()) {
+                    disconnected = true;
+                }
+            }
+
+            @Override
+            public boolean lost() {
+                return disconnected;
+            }
+
+            @Override
+            public void close() {
+                remove.accept(this);
+            }
         }
     }
 }

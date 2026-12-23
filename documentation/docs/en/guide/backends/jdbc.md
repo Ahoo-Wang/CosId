@@ -44,6 +44,26 @@ cosid:
 
 The store never closes a `DataSource` it was given. In code: `JdbcStore.of(dataSource, timeout)`.
 
+The store commits its own writes, also on a pool of `autoCommit=false` (`spring.datasource.hikari.auto-commit=false`):
+there it switches the connection to auto-commit for each operation and back afterwards. An auto-commit pool needs no such
+switch.
+
+::: warning Use a DataSource that does not join business transactions
+An id that was handed out cannot be rolled back.
+
+- Spring's `TransactionAwareDataSourceProxy`: the starter gives the store the target of such a bean. In code, and
+  behind another wrapper that tells it wraps one (`DataSource.isWrapperFor`), it is refused with an
+  `IllegalArgumentException` when the store is created.
+- A JTA `DataSource` is not supported: its connection joins the transaction of the caller. When the connection shows that
+  its auto-commit is off, the operation fails with a `JdbcStoreException` and hands out nothing. Not every one does: then
+  a rollback of the caller takes back ids already issued, and they are issued again.
+- Any other `DataSource` that hands out the connection of a transaction the caller has open, such as Spring's
+  `SingleConnectionDataSource` shared with a transaction manager, must not be used: the switch to auto-commit commits the
+  caller's transaction.
+
+Give the store a plain `DataSource` instead (`cosid.stores.<name>.client`).
+:::
+
 ## Schema
 
 The scripts are in the jar, at `me/ahoo/cosid/store/jdbc/schema-{mysql,mariadb,postgresql,sqlserver,h2}.sql`, ready for

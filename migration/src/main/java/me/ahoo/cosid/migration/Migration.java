@@ -31,6 +31,7 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -178,7 +179,10 @@ public final class Migration {
             legacy.cosidLayoutProblem().ifPresent(reason -> {
                 throw new MigrationAbortedException(reason);
             });
-            if (!sharedPlan) {
+            if (sharedPlan) {
+                // Migrated at once, the segments kept there go along: their group keys read with the patterns of their definitions.
+                groupPatterns.putAll(legacy.groupPatternsIn(options.namespace()));
+            } else {
                 renames.putAll(legacy.renames());
                 groupPatterns.putAll(legacy.groupPatterns());
                 legacy.extraNamespaces().forEach((ns, names) -> extraNamespaces.put(ns, List.copyOf(names)));
@@ -318,6 +322,7 @@ public final class Migration {
         if (!unrecognized.isEmpty()) {
             warnings.add("apply aborts unless each key not migrated is named with --allow-unmigrated <key>");
         }
+        ownSegments(options.namespace(), extraNamespaces).forEach((ns, names) -> warnings.add(Legacy4x.splitCounters(ns, moved(ns, names, mapper))));
         long sourceSkew = options.sourceSkew().toMillis();
         OptionalLong storesNow = latest(targetNow, sourceNow);
         boolean estimated = sourceNow.isEmpty() || targetNow.isEmpty();
@@ -461,6 +466,71 @@ public final class Migration {
             return other;
         }
         return other.isEmpty() ? one : OptionalLong.of(Math.max(one.getAsLong(), other.getAsLong()));
+    }
+
+    /**
+     * The 4.x segments a service keeps in other namespaces than the one it migrates, by namespace: 5.0 counts them in
+     * {@code {namespace}/{name}}, so a counter that several services share would become one per service.
+     *
+     * @param namespace the namespace migrated
+     * @param extra     {@link Plan#extraNamespaces()} or {@link Legacy4x#extraNamespaces()}; null for none
+     * @return namespace to 4.x segment names, without those of machine records only
+     */
+    private static Map<String, Set<String>> ownSegments(String namespace, Map<String, ? extends Collection<String>> extra) {
+        Map<String, Set<String>> own = new TreeMap<>();
+        if (extra != null) {
+            extra.forEach((ns, names) -> {
+                if (!names.isEmpty() && !ns.equals(namespace)) {
+                    own.put(ns, new TreeSet<>(names));
+                }
+            });
+        }
+        return own;
+    }
+
+    /** Where 5.0 counts the segments of a 4.x namespace, for messages: {@code shared.order -> shop/order}. */
+    private static List<String> moved(String ns, Set<String> names, KeyMapper mapper) {
+        return names.stream().map(name -> ns + "." + name + " -> " + Objects.requireNonNullElse(mapper.map(name).targetKey(), "(not migrated)")).toList();
+    }
+
+    /** {@code --confirm-exclusive} of a namespace that keeps no segments, a typo say, must not look accepted. */
+    private static void checkConfirmed(Set<String> confirmed, Set<String> own) {
+        Set<String> unknown = new TreeSet<>(confirmed);
+        unknown.removeAll(own);
+        if (!unknown.isEmpty()) {
+            throw new MigrationAbortedException("--confirm-exclusive " + unknown + ": the 4.x namespaces other than cosid.namespace that keep segments"
+                + " of this service are " + own);
+        }
+    }
+
+    /**
+     * Refuses the segments of a namespace of their own unless the operator confirmed each such namespace: nothing in the
+     * stores tells whether another service takes ids from them. The definitions count, not the keys found: a shared
+     * counter nobody took an id from yet splits just the same. No confirmation covers a definition the plan does not have:
+     * apply reads the namespaces of the plan only, and would neither migrate nor seal its counter.
+     *
+     * @return the namespaces confirmed
+     */
+    private static List<String> checkExclusive(Plan plan, Legacy4x legacy, Set<String> confirmed) {
+        final Map<String, Set<String>> own = ownSegments(plan.namespace(), plan.extraNamespaces());
+        // The plan of a namespace of its own itself (Plan.shared) migrates no definition of the service.
+        if (legacy != null && plan.shared() == null) {
+            List<String> unplanned = new ArrayList<>();
+            ownSegments(plan.namespace(), legacy.extraNamespaces()).forEach((ns, names) -> names.stream()
+                .filter(name -> !own.getOrDefault(ns, Set.of()).contains(name)).forEach(name -> unplanned.add(ns + "." + name)));
+            if (!unplanned.isEmpty()) {
+                throw new MigrationAbortedException("--layout-config counts segments in a namespace of their own that the plan does not have, "
+                    + unplanned + ": apply would neither migrate nor seal them. Plan again with this --layout-config");
+            }
+        }
+        checkConfirmed(confirmed, own.keySet());
+        KeyMapper mapper = mapper(plan);
+        List<String> refused = own.entrySet().stream().filter(entry -> !confirmed.contains(entry.getKey()))
+            .map(entry -> Legacy4x.splitCounters(entry.getKey(), moved(entry.getKey(), entry.getValue(), mapper))).toList();
+        if (!refused.isEmpty()) {
+            throw new MigrationAbortedException(String.join("\n  ", refused));
+        }
+        return List.copyOf(own.keySet());
     }
 
     /** The key mapper of a plan, in the locale plan read the group keys in (#1480). */
@@ -652,15 +722,18 @@ public final class Migration {
      * @param allowUnmigrated   4.x keys that may stay unmigrated ({@code --allow-unmigrated}); any other aborts
      * @param machineFromOptions options of the 4.x machine store not kept in the plan
      * @param machineToOptions  options of the 5.0 slot store not kept in the plan
+     * @param confirmExclusive  4.x namespaces of their own whose segments no service takes ids from but those {@code config}
+     *                          converts with this apply result ({@code --confirm-exclusive}); any other such namespace aborts
      */
     public record ApplyOptions(Path plan, boolean confirmStopped, Duration observe, long gap, Duration sourceSkew, boolean sealSource, long sealGap,
                                Path result, Map<String, String> fromOptions, Map<String, String> toOptions, Path layoutConfig, Path targetConfig,
-                               Set<String> allowUnmigrated, Map<String, String> machineFromOptions, Map<String, String> machineToOptions) {
-        /** Without keys allowed unmigrated or separate machine stores. */
+                               Set<String> allowUnmigrated, Map<String, String> machineFromOptions, Map<String, String> machineToOptions,
+                               Set<String> confirmExclusive) {
+        /** Without keys allowed unmigrated, separate machine stores or namespaces confirmed exclusive. */
         public ApplyOptions(Path plan, boolean confirmStopped, Duration observe, long gap, Duration sourceSkew, boolean sealSource, long sealGap,
                             Path result, Map<String, String> fromOptions, Map<String, String> toOptions, Path layoutConfig, Path targetConfig) {
             this(plan, confirmStopped, observe, gap, sourceSkew, sealSource, sealGap, result, fromOptions, toOptions, layoutConfig, targetConfig,
-                Set.of(), Map.of(), Map.of());
+                Set.of(), Map.of(), Map.of(), Set.of());
         }
     }
 
@@ -679,7 +752,8 @@ public final class Migration {
      *
      * @param options the options
      * @return the result, also written to {@code options.result()}
-     * @throws MigrationAbortedException if a check fails before anything is written
+     * @throws MigrationAbortedException if a check fails before anything is written, a segment namespace of its own that
+     *                                   {@code --confirm-exclusive} does not name included
      */
     public ApplyResult apply(ApplyOptions options) {
         if (options.gap() < 0 || options.sealGap() <= 0) {
@@ -705,14 +779,16 @@ public final class Migration {
         if (!options.confirmStopped() && !rolling) {
             throw new MigrationAbortedException("apply needs --confirm-stopped: stop every 4.x instance of the namespace first (09 §2)");
         }
-        if (options.layoutConfig() != null) {
-            new Legacy4x(FlatConfig.load(options.layoutConfig())).cosidLayoutProblem().ifPresent(reason -> {
+        Legacy4x legacy = options.layoutConfig() == null ? null : new Legacy4x(FlatConfig.load(options.layoutConfig()));
+        if (legacy != null) {
+            legacy.cosidLayoutProblem().ifPresent(reason -> {
                 throw new MigrationAbortedException(reason);
             });
         }
         if (!plan.layoutsOk()) {
             throw new MigrationAbortedException("the plan failed the layout validation (M3): " + failed(plan.layouts()));
         }
+        final List<String> confirmedExclusive = checkExclusive(plan, legacy, options.confirmExclusive());
         StoreLocation from = plan.source().withOptions(options.fromOptions()).withEnvironmentPassword("FROM").checked("--from-option", false);
         StoreLocation to = plan.target().withOptions(options.toOptions()).withEnvironmentPassword("TO").checked("--to-option", true);
         StoreLocation machineFrom = plan.machineSource() == null ? null
@@ -786,8 +862,8 @@ public final class Migration {
             long appliedAt = Math.max(Math.max(target.now(), slotTarget.now()), source.now());
             long sourceSkew = options.sourceSkew().toMillis();
             long w = floorW(appliedAt, snapshot.maxTimestamp(), sourceSkew);
-            if (options.layoutConfig() != null) {
-                List<LayoutCheck> checks = layouts(new Legacy4x(FlatConfig.load(options.layoutConfig())), options.targetConfig(), w);
+            if (legacy != null) {
+                List<LayoutCheck> checks = layouts(legacy, options.targetConfig(), w);
                 if (!checks.stream().allMatch(LayoutCheck::ok)) {
                     throw new MigrationAbortedException("the layout validation (M3) fails at W = " + w + ": " + failed(checks));
                 }
@@ -865,7 +941,7 @@ public final class Migration {
                 plan.machineTarget(), plan.renames(), List.copyOf(new TreeSet<>(options.allowUnmigrated())), appliedAt,
                 snapshot.maxTimestamp(), sourceSkew, w, Instant.ofEpochMilli(w).toString(), options.gap(), options.sealSource(), options.sealGap(),
                 observed, plan.slots(), List.copyOf(results), warnings, plan.shared(), generatorNamespace,
-                machineNamespaces.isEmpty() ? null : machineNamespaces);
+                machineNamespaces.isEmpty() ? null : machineNamespaces, confirmedExclusive);
             Json.write(options.result(), result);
             out.println("Applied plan for namespace [" + plan.namespace() + "] at " + Instant.ofEpochMilli(appliedAt) + ": " + results.size()
                 + " key(s), " + slots.slots() + " slot(s) with next floor >= W = " + w + " (" + result.notBefore() + ")");
@@ -1067,6 +1143,16 @@ public final class Migration {
         }
         out.println("Verified namespace [" + plan.namespace() + "]: " + checked + " key(s), " + (problems.isEmpty() ? "M1-M3 hold" : problems.size() + " problem(s)"));
         problems.forEach(problem -> out.println("  FAIL " + problem));
+        // A warning, not a problem: apply cannot be repeated once 5.0 runs, and only the operator knows the other services.
+        Map<String, Set<String>> unconfirmed = ownSegments(plan.namespace(), plan.extraNamespaces());
+        if (result.confirmedExclusive() != null) {
+            unconfirmed.keySet().removeAll(result.confirmedExclusive());
+        }
+        KeyMapper mapper = mapper(plan);
+        unconfirmed.forEach((ns, names) -> out.println("  WARNING segments of a namespace of their own, [" + ns + "]: 5.0 counts them for this service"
+            + " alone (" + String.join(", ", moved(ns, names, mapper)) + "), and the result does not record that no other service takes ids from them"
+            + " (apply asks since 5.1.2). Check every other service: one whose 4.x configuration counted the same names in [" + ns + "], as their"
+            + " namespace or as its cosid.namespace, can issue the same ids unless config converted it with this result"));
         return problems;
     }
 
@@ -1136,8 +1222,15 @@ public final class Migration {
      * @param zone   the zone of periodic segments where 4.x used the server default; optional
      * @param allowNew segment generators that may have no key in {@code apply-result.json} ({@code --allow-new}): 4.x
      *                 never issued from them
+     * @param confirmExclusive 4.x namespaces of their own whose segments no service takes ids from but those converted
+     *                 with the same apply result ({@code --confirm-exclusive}), besides those the result records
      */
-    public record ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone, Set<String> allowNew) {
+    public record ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone, Set<String> allowNew, Set<String> confirmExclusive) {
+        /** Without namespaces confirmed exclusive but those of the result. */
+        public ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone, Set<String> allowNew) {
+            this(input, result, output, zone, allowNew, Set.of());
+        }
+
         /** Without generators allowed to be new. */
         public ConfigOptions(Path input, Path result, Path output, java.time.ZoneId zone) {
             this(input, result, output, zone, Set.of());
@@ -1152,15 +1245,19 @@ public final class Migration {
      * @param options the options
      * @return the conversion
      * @throws MigrationAbortedException if a segment generator has no migrated key, or the 4.x CosIdGenerator bits
-     *                                   do not fit a 5.0 cosid80 ({@link Legacy4x#cosidLayoutProblem()})
+     *                                   do not fit a 5.0 cosid80 ({@link Legacy4x#cosidLayoutProblem()}), or a segment
+     *                                   namespace of its own is confirmed neither in the result nor in the options, or
+     *                                   the key such a segment continues is another 4.x counter's
      */
     public ConfigConverter.Conversion config(ConfigOptions options) {
         ApplyResult result = options.result() == null ? null : Json.read(options.result(), ApplyResult.class);
         FlatConfig input = FlatConfig.load(options.input());
-        new Legacy4x(input).cosidLayoutProblem().ifPresent(reason -> {
+        Legacy4x legacy = new Legacy4x(input);
+        legacy.cosidLayoutProblem().ifPresent(reason -> {
             throw new MigrationAbortedException(reason);
         });
-        ConfigConverter.Conversion conversion = new ConfigConverter(options.zone()).convert(input, result);
+        checkConfirmed(options.confirmExclusive(), ownSegments(legacy.namespace(), legacy.extraNamespaces()).keySet());
+        ConfigConverter.Conversion conversion = new ConfigConverter(options.zone()).convert(input, result, options.confirmExclusive());
         if (!conversion.problems().isEmpty()) {
             // Not equivalent (#1463): a configuration that would issue other ids or text is not written.
             throw new MigrationAbortedException("the 4.x configuration has no equivalent 5.0 one:\n  - " + String.join("\n  - ", conversion.problems()));
@@ -1172,9 +1269,27 @@ public final class Migration {
                 + "; a generator that misses its migrated key starts over and issues the 4.x ids again. Name a generator 4.x never"
                 + " issued from with --allow-new <generator>");
         }
+        // No confirmation covers a counter apply did not read, though 5.0 has a key of its name: that one is another counter's.
+        List<String> unread = result == null ? List.of() : unread(legacy, result, options.allowNew());
+        if (!unread.isEmpty()) {
+            throw new MigrationAbortedException(options.result() + " does not have the 4.x counters " + unread + ", which the configuration keeps in a"
+                + " namespace of their own: 5.0 would continue another counter of the same name and issue their ids again. Plan and apply again with"
+                + " this configuration as --layout-config, or name a generator 4.x never issued from with --allow-new <generator>");
+        }
         conversion.write(options.output());
         out.println("Wrote " + options.output() + (conversion.report().isEmpty() ? "" : "; not converted as is:"));
         conversion.report().forEach(line -> out.println("  " + line));
         return conversion;
+    }
+
+    /** The 4.x counters of a namespace of their own that an apply result does not have, but those of generators named as new. */
+    private static List<String> unread(Legacy4x legacy, ApplyResult result, Set<String> allowNew) {
+        List<String> unread = new ArrayList<>();
+        ownSegments(legacy.namespace(), legacy.extraNamespaces()).forEach((ns, names) -> names.stream()
+            .filter(name -> !allowNew.contains(legacy.generatorOf(name, result.renames())))
+            .filter(name -> result.segments().stream().noneMatch(segment -> ns.equals(segment.sourceNamespace())
+                && (segment.sourceName().equals(name) || segment.sourceName().startsWith(name + "@"))))
+            .forEach(name -> unread.add(ns + "." + name)));
+        return unread;
     }
 }

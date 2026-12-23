@@ -187,13 +187,28 @@ public final class ConfigConverter {
     }
 
     /**
-     * Converts a configuration.
+     * Converts a configuration: a segment in a 4.x namespace of its own is a problem unless the result records it as
+     * confirmed.
      *
      * @param config the 4.x configuration
      * @param result the apply result, for {@code not-before}; null when not applied yet
      * @return the conversion
      */
     public Conversion convert(FlatConfig config, ApplyResult result) {
+        return convert(config, result, Set.of());
+    }
+
+    /**
+     * Converts a configuration.
+     *
+     * @param config             the 4.x configuration
+     * @param result             the apply result, for {@code not-before}; null when not applied yet
+     * @param confirmedExclusive the 4.x namespaces of their own whose segments no service takes ids from but those
+     *                           converted with one apply result ({@code --confirm-exclusive}), besides those the result
+     *                           records
+     * @return the conversion
+     */
+    public Conversion convert(FlatConfig config, ApplyResult result, Set<String> confirmedExclusive) {
         Legacy4x legacy = new Legacy4x(config);
         final List<String> report = new ArrayList<>();
         final List<String> problems = new ArrayList<>();
@@ -220,13 +235,21 @@ public final class ConfigConverter {
         Map<String, StoreLocation> placed = new LinkedHashMap<>();
         StoreLocation source = result == null ? null : result.source();
         StoreLocation segmentTarget = result == null ? null : result.target();
-        String segmentStore = legacy.segments().isEmpty() ? null
+        final String segmentStore = legacy.segments().isEmpty() ? null
             : store(config, "cosid.segment.distributor", "redis", new Placement(segmentTarget, source, placed), stores, report, handled);
         final Map<String, Legacy4x.MachineNamespace> machineNamespaces = legacy.machineNamespaces();
         Map<String, Object> generators = new LinkedHashMap<>();
         legacy.snowflakes().forEach((name, prefix) -> generators.put(name, snowflake(legacy, name, prefix, machineNamespaces, report, problems, handled)));
         // The names plan and apply gave the migrated keys (--rename, the share): the generators must continue them (D-B2).
         Map<String, String> renames = result == null || result.renames() == null ? Map.of() : result.renames();
+        final Set<String> exclusive = new LinkedHashSet<>(confirmedExclusive);
+        // The confirmation of this service only: another one's says nothing about it.
+        if (result != null && result.confirmedExclusive() != null && legacy.namespace().equals(result.namespace())) {
+            exclusive.addAll(result.confirmedExclusive());
+        }
+        // Every definition, also a share whose 5.0 name a provider takes: 4.x counts it all the same.
+        legacy.eachSegment((sourceName, prefix) -> ownNamespace(legacy, prefix, sourceName, legacy.generatorOf(sourceName, renames), exclusive, report,
+            problems, handled));
         legacy.segments().forEach((name, prefix) -> {
             String renamed = renames.get(prefix.equals("cosid.segment.share") ? Legacy4x.SHARE : name);
             String generator = renamed == null ? name : renamed;
@@ -754,10 +777,25 @@ public final class ConfigConverter {
         return generator;
     }
 
-    private static void ownNamespace(FlatConfig config, String prefix, Set<String> handled) {
-        if (config.get(prefix + ".namespace") != null) {
-            handled.add(prefix + ".namespace");
-        }
+    /**
+     * A segment in a namespace of its own: 5.0 counts it in the service's, so it converts only when no service that is not
+     * converted with the same apply result takes ids from the 4.x counter.
+     */
+    private static void ownNamespace(Legacy4x legacy, String prefix, String sourceName, String generator, Set<String> exclusive, List<String> report,
+                                     List<String> problems, Set<String> handled) {
+        String key = prefix + ".namespace";
+        handled.add(key);
+        legacy.ownNamespace(prefix).ifPresent(namespace -> {
+            String source = namespace + "." + sourceName;
+            String target = legacy.namespace() + "/" + generator;
+            if (exclusive.contains(namespace)) {
+                report.add(key + " = " + namespace + ": 5.0 segments have no namespace of their own; 4.x counted " + source + ", 5.0 counts " + target
+                    + ", which issues ids apart only as confirmed: no service but those config converts with the same apply result takes ids from "
+                    + source + " (--confirm-exclusive " + namespace + ")");
+            } else {
+                problems.add(key + " = " + namespace + ": " + Legacy4x.splitCounters(namespace, List.of(source + " -> " + target)));
+            }
+        });
     }
 
     private Map<String, Object> segment(Legacy4x legacy, String name, String prefix, String store, Long migratedNext, List<String> report,
@@ -799,7 +837,6 @@ public final class ConfigConverter {
                 }
             }
         }
-        ownNamespace(config, prefix, handled);
         Map<String, Object> periodText = null;
         String patternLine = null;
         if (period != null) {

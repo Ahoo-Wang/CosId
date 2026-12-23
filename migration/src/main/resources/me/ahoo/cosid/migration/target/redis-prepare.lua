@@ -18,6 +18,10 @@ if not meta[1] then
     redis.call('HSET', KEYS[1], 'limit', ARGV[1], 'tolerance', ARGV[2], 'slotOffset', ARGV[4])
 elseif meta[1] ~= ARGV[1] or meta[2] ~= ARGV[2] or (meta[3] or '0') ~= ARGV[4] then
     return {'mismatch', meta[1], meta[2], meta[3] or '0'}
+else
+    -- Written again, unchanged: a run that failed before a replica had them may have left the slots prepared, and the WAIT
+    -- after this script only covers what this connection wrote (as in store/redis acquire.lua).
+    redis.call('HSET', KEYS[1], 'limit', meta[1])
 end
 local live = redis.call('ZCOUNT', KEYS[4], num(nowMillis()), '+inf')
 if live > 0 then

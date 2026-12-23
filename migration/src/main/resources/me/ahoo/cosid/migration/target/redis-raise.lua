@@ -19,7 +19,9 @@ local function less(a, b)
     return a < b
 end
 if not current or less(current, ARGV[1]) then
-    redis.call('SET', KEYS[1], ARGV[1])
     current = ARGV[1]
 end
+-- Written also when nothing changes: a run that failed before a replica had the value may have left it, and the WAIT after
+-- this script only covers what this connection wrote (as in store/redis acquire.lua).
+redis.call('SET', KEYS[1], current)
 return {current, tostring(redis.call('EXISTS', KEYS[2]))}

@@ -16,7 +16,6 @@ package me.ahoo.cosid.migration.source;
 import me.ahoo.cosid.migration.RedisConnection;
 import me.ahoo.cosid.migration.StoreLocation;
 
-import io.lettuce.core.api.sync.RedisCommands;
 import io.lettuce.core.cluster.api.sync.RedisClusterCommands;
 
 import java.util.ArrayList;
@@ -122,16 +121,17 @@ public final class RedisSource implements SourceReader {
     @Override
     public long seal(String namespace, String name, long increment) {
         String key = segmentKey(namespace, name);
-        // On the connection WAIT then counts (R2-mig-03).
-        RedisCommands<String, String> commands = redis.commandsFor(key);
-        String value = commands.get(key);
-        if (value == null) {
-            throw new IllegalStateException("Segment [" + key + "] does not exist");
-        }
-        SourceReader.sealed(key, Long.parseLong(value), increment);
-        long sealed = commands.incrby(key, increment);
-        redis.replicated(commands, key);
-        return sealed;
+        // A seal that fails leaves no checkpoint, so a rerun seals from the value it finds. That is safe whether or not this
+        // increment was made: it only ever moves the value up, and 5.0 starts above the value found.
+        String rerun = "it seals the segment again, and each earlier seal that was made moves the first 5.0 id up by " + increment;
+        return redis.replicated(key, rerun, commands -> {
+            String value = commands.get(key);
+            if (value == null) {
+                throw new IllegalStateException("Segment [" + key + "] does not exist");
+            }
+            SourceReader.sealed(key, Long.parseLong(value), increment);
+            return commands.incrby(key, increment);
+        });
     }
 
     @Override

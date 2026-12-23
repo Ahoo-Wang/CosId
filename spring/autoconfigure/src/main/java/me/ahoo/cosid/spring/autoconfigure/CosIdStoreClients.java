@@ -43,6 +43,7 @@ import java.util.TreeSet;
 final class CosIdStoreClients {
     private static final Logger log = LoggerFactory.getLogger(CosIdStoreClients.class);
     private static final String REDIS_FACTORY = "org.springframework.data.redis.connection.RedisConnectionFactory";
+    private static final String TRANSACTION_AWARE_DATA_SOURCE = "org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy";
 
     /** Store type → the client types looked up, in order. */
     private static final Map<String, List<String>> CLIENT_TYPES = Map.of(
@@ -135,7 +136,20 @@ final class CosIdStoreClients {
             && ClassUtils.isPresent("me.ahoo.cosid.store.redis.RedisScripts", classLoader)) {
             return RedisFactories.clientOf(client, store);
         }
+        if ("jdbc".equals(store.type()) && isTransactionAware(client)) {
+            return DataSources.targetOf(client);
+        }
         return client;
+    }
+
+    /** By the classes of the instance, as the store refuses it: looking the class up would need a hint in a native image. */
+    private static boolean isTransactionAware(Object client) {
+        for (Class<?> type = client.getClass(); type != null; type = type.getSuperclass()) {
+            if (TRANSACTION_AWARE_DATA_SOURCE.equals(type.getName())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Loads the Spring Data Redis types only once they are known to be present. */
@@ -145,6 +159,21 @@ final class CosIdStoreClients {
                 return SpringDataRedisScripts.clientOf(factory, store);
             }
             return client;
+        }
+    }
+
+    /** Loads the Spring JDBC types only for a client that is one of them. */
+    private static final class DataSources {
+        /**
+         * The target of a {@code TransactionAwareDataSourceProxy}: the store commits its own writes, so it must not get the
+         * connection of the transaction a caller of a generator has open.
+         */
+        static Object targetOf(Object client) {
+            Object target = client;
+            while (target instanceof org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy proxy && proxy.getTargetDataSource() != null) {
+                target = proxy.getTargetDataSource();
+            }
+            return target;
         }
     }
 }

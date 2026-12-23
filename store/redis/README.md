@@ -45,6 +45,21 @@ redirects: while slots move, a call may fail and the caller retries it (with `wa
 routes and redirects as usual). A retried acquire that finds its own lease writes the slot row again, so its `WAIT`
 covers the lease it hands out.
 
+When the connection is lost after the script ran and before `WAIT` is answered, the call fails with
+`RedisStoreException`. Lettuce reconnects and sends the `WAIT` again, but the answer there does not vouch for the write,
+and it does not count: after a failover it comes from another server, which may never have had the write, and since Redis
+7.2 the same primary answers at once too, as the new connection wrote nothing (before 7.2 it still waits for the write). A
+`RedisScripts` of the application must keep to the same rule. A
+connection lost before the script was answered, such as an idle one that something in between dropped, normally does not
+fail the call: Lettuce sends the script again, and its `WAIT` follows on that new connection. The connections of a
+Lettuce `MultiDbClient` move to another database without telling, so a store does not open on one unless `wait` resolves
+to 0.
+
+The Spring Data adapter keeps to the rule on Lettuce connections; there a connection lost at any time during the call
+fails it. Where such a connection may change to another one without telling (a master/replica connection of a factory
+other than `LettuceConnectionFactory`, or of a Sentinel factory with a `ReadFrom`), it refuses to `WAIT`: give the store
+a `RedisClient`, or set `wait: off`.
+
 ## Keys
 
 Each group shares one hash tag, so every script runs on one Redis Cluster node. Keys are never deleted (D23).

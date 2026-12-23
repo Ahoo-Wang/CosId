@@ -67,6 +67,8 @@ class CosIdRuntimeHintsTest {
         assertTrue(CosIdRuntimeHints.STORE_PROVIDERS.contains("me.ahoo.cosid.store.remote.RemoteStoreProvider"));
         assertTrue(RuntimeHintsPredicates.reflection().onType(me.ahoo.cosid.store.remote.RemoteStoreProvider.class)
             .withMemberCategory(MemberCategory.INVOKE_PUBLIC_CONSTRUCTORS).test(hints), "the remote store provider");
+        assertTrue(RuntimeHintsPredicates.reflection().onType(org.springframework.jdbc.datasource.TransactionAwareDataSourceProxy.class).test(hints),
+            "the data source the JDBC store refuses behind a wrapper");
         assertTrue(RuntimeHintsPredicates.reflection().onType(CosIdGeneratorRegistrar.GeneratorBean.class).test(hints));
         assertTrue(RuntimeHintsPredicates.reflection().onType(CosIdEndpoint.Generator.class).test(hints));
         for (Class<?> recordType : List.of(CosIdProperties.Generator.class, CosIdProperties.NamedMachine.class, CosIdProperties.Store.class)) {

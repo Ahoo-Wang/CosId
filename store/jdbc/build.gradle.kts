@@ -33,6 +33,14 @@ dependencies {
     testImplementation(libs.h2)
 }
 
+tasks.test {
+    // Names each test in the log: checkContractsRan passes when one class ran a contract, whatever the others did, such as those
+    // on a pool with auto-commit off.
+    testLogging {
+        events("passed", "skipped", "failed")
+    }
+}
+
 // The contracts really ran (roadmap R2), per dialect: the report of each dialect's contract tests is checked on its
 // own, so a job whose database was missing fails instead of passing on H2 alone. H2 always runs; the CI job of this
 // module names every dialect: -Pcosid.store.jdbc.dialects=h2,mysql,mariadb,postgresql,sqlserver.

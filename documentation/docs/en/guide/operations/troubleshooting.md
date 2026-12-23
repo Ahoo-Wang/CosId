@@ -33,7 +33,8 @@
 
 - `RedisStoreException` after a write with `WAIT`: fewer replicas acknowledged it within the timeout. The outcome is
   unknown, and the operation is retried. A lasting failure means a replica is down: either restore it, or lower
-  `options.wait` knowingly.
+  `options.wait` knowingly. When the message says that the connection was lost, the number of replicas is not the
+  cause: check the network, idle timeouts and failovers, and leave `options.wait` as it is.
 - A shared `StatefulRedisConnection` client with replicas fails at open: `WAIT` must not run on a shared connection.
   Give the store a `RedisClient` instead.
 

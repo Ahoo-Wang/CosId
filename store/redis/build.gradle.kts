@@ -29,6 +29,10 @@ tasks.test {
     // Standalone tests use COSID_TEST_REDIS_URI when set (AGENTS.md), Testcontainers otherwise; the replica and
     // cluster tests always use Testcontainers.
     systemProperty("cosid.test.redis.image", providers.gradleProperty("cosid.test.redis.image").getOrElse("redis:8.10-alpine"))
+    // Names each test in the log: checkContractsRan sees the contracts only, so a class of its own that was skipped would not show.
+    testLogging {
+        events("passed", "skipped", "failed")
+    }
 }
 
 // The contracts really ran against Redis (roadmap R2): a run that skipped them fails, as in store/tck.

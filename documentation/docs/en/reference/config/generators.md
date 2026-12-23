@@ -39,7 +39,8 @@ with a warning in the log that names it. (`cosid80` and `uuidv7` refuse such key
 `cosid80` starts from `Layout.COSID_80` (44-bit ms since the Unix epoch, 20-bit node, 16-bit sequence) and must stay
 wider than 63 bits, with `time-bits + seq-bits` at most 63. Its codec is a single item: `radix` with `radix` 62 or 36
 only (the layout gives each part its width, so `width` and `pad-start` are errors), or `friendly`, whose `pad-start`
-applies (4.x `cosid.generator.pad-start`).
+applies (4.x `cosid.generator.pad-start`) and whose `zone` must not set its clocks back
+([below](#the-zone-of-friendly)).
 
 ```yaml
 cosid:
@@ -48,7 +49,7 @@ cosid:
       strategy: cosid80
       node-bits: 16              # 4.x cosid.generator.machine-bit
       seq-reset-threshold: 1023  # 4.x cosid.generator.sequence-reset-threshold
-      codec: [ { friendly: { zone: Asia/Shanghai, pad-start: false } } ]
+      codec: [ { friendly: { zone: "+08:00", pad-start: false } } ]
 ```
 
 4.x `cosid.generator.namespace` (machine ids shared by several services) becomes a named machine:
@@ -142,7 +143,7 @@ Each item is exactly one of:
 | Item | Fields (default) | Notes |
 |---|---|---|
 | `radix` | `radix` (`62`, from 2 to 62), `width` (the digits of `Long.MAX_VALUE`), `pad-start` (`false`) | text in a base |
-| `friendly` | `zone` (system), `pad-start` (`true`) | `yyyyMMddHHmmssSSS-node-seq`; time-based only |
+| `friendly` | `zone` (system; [below](#the-zone-of-friendly)), `pad-start` (`true`) | `yyyyMMddHHmmssSSS-node-seq`; time-based only |
 | `prefix` | a string | |
 | `suffix` | a string | |
 | `date-prefix` | `pattern` (`yyyyMMdd`), `delimiter` (`-`), `source` (`ID_TIME` or `NOW`), `zone` (system) | in a periodic segment, the period prefix (its pattern comes from the period; use the `period` item's `pattern` to change it) |
@@ -157,6 +158,46 @@ Rules:
 - `periodic-segment`: either a first `date-prefix` item (the period first, the rest encode the value), or one `period`
   item where the period goes (below).
 - `cosid80`: one `radix` or `friendly` item.
+
+### The zone of `friendly`
+
+Friendly text holds the local time without its offset, so in the hour a zone repeats when it sets its clocks back, two ids
+of one node can get the same text ([why](../../guide/concepts/layout-and-codecs.md#friendly-text-and-daylight-saving-time)).
+With a zone that will set its clocks back, the system zone included:
+
+- `cosid80` **does not start**: its text is the id. The message names the zone and the fixed offset for hosts in it.
+- `snowflake` starts and logs a warning: its numeric id is unique, its text is not.
+
+Set the largest offset the zone has in the year, not a smaller one, and quote it: YAML reads a bare `+11:00` as a number.
+
+```yaml
+cosid:
+  generators:
+    token:
+      strategy: cosid80
+      codec: [ { friendly: { zone: "+02:00" } } ]   # instead of Europe/Berlin; "-04:00" instead of America/New_York
+```
+
+- If `cosid80` already issued ids in the zone, a smaller offset, such as UTC instead of Europe/Berlin, can repeat texts of
+  the last hours.
+- **Without `zone`, each host used its own system zone**, and the message knows only the one that did not start. Take the
+  easternmost (largest) offset that any host that issued ids has in the year: UTC, `"+00:00"`, is further east than
+  `"-04:00"`, and that further east than `"-07:00"`. `"-04:00"`, named on a laptop in America/New_York, would set production
+  hosts that ran in UTC four hours back and can repeat their ids.
+- Runtimes that share a machine namespace, of one service or
+  [of several](../../guide/concepts/slot-lease.md#ids-unique-across-services), need the same `zone` for `cosid80`, also when
+  none of their zones sets its clocks back: an instance in UTC that takes over the slot of one in Asia/Shanghai can repeat
+  its ids of the last eight hours. Nothing checks this.
+- Change all instances together, not one of them first, and **keep the fixed offset when you roll back to an earlier
+  version**: in winter the clocks of the zone are behind the new offset. An instance on the zone, not changed yet or changed
+  back, that starts after one on the offset has stopped can take its slot and repeat ids of the last hour. While the zone is
+  at its largest offset, in summer, both write the same text and the change repeats nothing.
+- For `cosid80`, a fixed offset is the better choice also where the zone is accepted, such as `"+08:00"` for Asia/Shanghai.
+  What a named zone does depends on the time zone data of the JDK: an update, often with a new base image, can bring a change
+  that stops the start, or one that has already set the clocks back, and then ids of the last hours can repeat unnoticed.
+- Summer time reads as before; in winter the text is an hour ahead of the local clock.
+- Read texts written before the change with the old zone: with the new offset, those of winter decode an hour too early,
+  and for `snowflake` that is another id.
 
 ### Where the period goes (periodic segments)
 

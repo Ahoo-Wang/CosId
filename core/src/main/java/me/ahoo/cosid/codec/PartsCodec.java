@@ -56,11 +56,13 @@ public interface PartsCodec {
     /**
      * The time part as {@code yyyyMMddHHmmssSSS} in {@code zone}, then the node and the sequence.
      *
-     * <p>As with {@link Friendly}, the repeated hour when a daylight-saving zone goes back decodes to the earlier
-     * instant; use UTC or a fixed-offset zone when parts must decode exactly.
+     * <p>As with {@link Friendly}, in a zone that sets its clocks back the parts of two different ids can have the same
+     * text in the repeated hour, and the text decodes to the earlier instant. Where the text is the id, as for
+     * {@link Layout#COSID_80}, that is the same id twice: use a fixed offset, for ids already issued in a zone the largest
+     * offset of that zone.
      *
      * @param layout the layout of the parts
-     * @param zone   the time zone of the time part
+     * @param zone   the time zone of the time part; a fixed offset when the text must be unique
      * @return the codec
      */
     static PartsCodec friendly(Layout layout, ZoneId zone) {
@@ -68,10 +70,11 @@ public interface PartsCodec {
     }
 
     /**
-     * The time part as {@code yyyyMMddHHmmssSSS} in {@code zone}, then the node and the sequence, padded or not.
+     * The time part as {@code yyyyMMddHHmmssSSS} in {@code zone}, then the node and the sequence, padded or not. Two
+     * different ids can have the same text in a zone that sets its clocks back, as {@link #friendly(Layout, ZoneId)} says.
      *
      * @param layout   the layout of the parts
-     * @param zone     the time zone of the time part
+     * @param zone     the time zone of the time part; a fixed offset when the text must be unique
      * @param padStart pad the node and the sequence to the width their bits need
      * @return the codec
      */

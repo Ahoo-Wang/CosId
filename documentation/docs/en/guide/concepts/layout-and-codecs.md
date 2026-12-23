@@ -126,6 +126,39 @@ cosid:
 Every codec decodes as well: `codec.decode(text)` returns the id, and `layout.unpack(id)` its parts, which replaces the
 4.x `SnowflakeIdStateParser`.
 
+### Friendly text and daylight saving time
+
+Friendly text is a local time **without its offset**, as in 4.x. When a zone sets its clocks back, an hour of local time
+(half an hour on Lord Howe Island) happens twice, and two different ids of one node can get the same text: in
+America/New_York, ids issued at 05:14:35.606Z and 06:14:35.606Z on 1 November 2026 both read `20261101011435606-…`.
+`decode` takes such a text for the earlier id.
+
+| Where | What happens in a zone that will set its clocks back |
+|---|---|
+| `cosid80` with `friendly` | the text is the id, so the runtime does not start; the message names the zone and the offset to use |
+| `snowflake` with `friendly` | it starts, since the numeric id is unique, and logs a warning. The text is not unique, so do not use it as a key: a `String` field with `@CosId`, Activiti, Flowable, Axon and the string ids of cosid-server keep only the text |
+| `Friendly.of`, `PartsCodec.friendly`, `@AsString(codec = Codec.FRIENDLY)`, a codec of your own | not checked: choose the zone yourself |
+
+The zone is the system zone unless you set one. UTC, a fixed offset and zones whose clocks do not go back any more, such
+as Asia/Shanghai, repeat no hour, so a runtime starts with them. For `cosid80` prefer a fixed offset even so: what a named
+zone does depends on the time zone data of the JDK, and an update can change it
+([details](../../reference/config/generators.md#the-zone-of-friendly)).
+
+That is checked for one runtime at a time. **Runtimes that share a machine namespace need the same `zone`** for `cosid80`
+with `friendly`: when a slot passes from an instance in Asia/Shanghai to one in UTC, the new holder writes the local times
+of the last eight hours again and can repeat their ids. Nothing checks this. Without `zone` the text depends on the system
+zone of each host, so set it.
+
+The way out is a fixed offset, and which one matters. Take the **largest offset the zone has in the year**, its summer
+time: `"+02:00"` for Europe/Berlin, `"-04:00"` for America/New_York, `"+11:00"` for Australia/Sydney. The local time in the
+text then never moves back. A smaller offset moves it back, and the new texts can equal texts issued in the last hours; for
+a zone east of UTC, such as Europe/Berlin, UTC is a smaller one. If hosts issued ids in different zones, take the
+easternmost (largest) offset of them all: `"-04:00"` rather than `"-07:00"`. In a new system, which has issued no text yet,
+UTC is fine.
+
+Texts written before the change must still be read with the old zone: with the new offset, those of winter decode an hour too
+early, for `snowflake` to another id ([more on the change](../../reference/config/generators.md#the-zone-of-friendly)).
+
 ## Small helpers
 
 `IdGenerators` composes the rest, in place of the 4.x classes:

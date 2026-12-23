@@ -66,7 +66,7 @@ machine：`machine(spec)` 是默认 machine；`machine(name, spec)` 增加一个
 ## 启动与关闭
 
 1. 校验所有内容，并一次性报告全部问题，每行一个。例如：未知的存储、`nodeBits <
-   machine.bits`、存储超时大于某个号段的 `reserveTimeout`、时间型生成器没有 `machine`、生成器名包含 `/`。
+   machine.bits`、存储超时大于某个号段的 `reserveTimeout`、时间型生成器没有 `machine`、生成器名包含 `/`、`cosid80` 的 `friendly` 文本用了今后还会回拨的时区。
 2. 打开已启用的生成器或机器号所用的存储，且只打开这些。
 3. 如果存在时间型生成器，获取槽位。
 4. 创建生成器。

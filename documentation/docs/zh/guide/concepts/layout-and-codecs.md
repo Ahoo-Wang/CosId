@@ -117,6 +117,30 @@ cosid:
 
 每个编解码器也都能解码：`codec.decode(text)` 返回 ID，`layout.unpack(id)` 返回其各个部分，取代了 4.x 的 `SnowflakeIdStateParser`。
 
+### friendly 文本与夏令时
+
+friendly 文本是**不带偏移量**的本地时间，与 4.x 相同。时区把时钟往回拨时，有一小时（豪勋爵岛为半小时）本地时间会出现两次，同一节点的两个不同 ID 可能得到相同的文本：
+在 America/New_York，2026 年 11 月 1 日 05:14:35.606Z 与 06:14:35.606Z 发出的 ID 都写作 `20261101011435606-…`。`decode` 把这样的文本当作较早的那个 ID。
+
+| 用在哪里 | 时区今后还会回拨时 |
+|---|---|
+| `cosid80` 配 `friendly` | 文本就是 ID，因此运行时拒绝启动；错误信息给出时区与应改用的偏移量 |
+| `snowflake` 配 `friendly` | 数值 ID 仍唯一，因此照常启动，并记录一条警告。文本则不唯一，不要把它当作键：带 `@CosId` 的 `String` 字段、Activiti、Flowable、Axon 以及 cosid-server 的字符串 ID 只保存文本 |
+| `Friendly.of`、`PartsCodec.friendly`、`@AsString(codec = Codec.FRIENDLY)`、自定义编解码器 | 不检查：由你自己选择时区 |
+
+不设置时区时使用系统时区。UTC、固定偏移量，以及不再回拨的时区（如 Asia/Shanghai）不会重复任何一小时，运行时可以用它们启动。即便如此，`cosid80` 仍宜用固定偏移量：
+具名时区的行为取决于 JDK 的时区数据，一次更新就可能改变它（[详情](../../reference/config/generators.md#friendly-的时区)）。
+
+这项检查只针对单个运行时。对 `cosid80` 配 `friendly`，**共用同一个机器命名空间的运行时必须使用相同的 `zone`**：槽位从 Asia/Shanghai 的实例转到 UTC 的实例时，
+新的持有者会再次写出最近八小时的本地时间，可能重复其中的 ID。这一点没有任何检查。不设置 `zone` 时文本取决于每台主机的系统时区，因此请设置它。
+
+出路是改用固定偏移量，而选哪一个很重要：取**该时区一年中最大的偏移量**，即夏令时的偏移量，如 Europe/Berlin 用 `"+02:00"`，America/New_York 用
+`"-04:00"`，Australia/Sydney 用 `"+11:00"`。这样文本里的本地时间不会后退。更小的偏移量会让它后退，新文本可能与最近几小时发出的文本相同；对 UTC 以东的时区
+（如 Europe/Berlin），UTC 就是更小的偏移量。如果各主机曾在不同的时区发出 ID，取其中最靠东（最大）的偏移量：是 `"-04:00"`，而不是 `"-07:00"`。尚未发出过文本的新系统可以直接用 UTC。
+
+更改之前写出的文本仍要用原时区解析：用新偏移量解析时，冬令时的文本会早一小时，对 `snowflake` 来说就是另一个 ID
+（[更改时的注意事项](../../reference/config/generators.md#friendly-的时区)）。
+
 ## 小工具
 
 `IdGenerators` 组合出其余能力，取代 4.x 中的这些类：

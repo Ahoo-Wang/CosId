@@ -37,7 +37,7 @@ import java.lang.annotation.Target;
  * @AsString(codec = Codec.TO_STRING) long a;                            // decimal text
  * @AsString(radix = 36, width = 13, padStart = false) long b;
  * @AsString(codec = Codec.FRIENDLY, layout = Preset.SNOWFLAKE_S, zone = "Asia/Shanghai") long c;
- * @AsString(codec = Codec.FRIENDLY, timeBits = 41, nodeBits = 5, seqBits = 17) long d;
+ * @AsString(codec = Codec.FRIENDLY, timeBits = 41, nodeBits = 5, seqBits = 17, zone = "+08:00") long d;
  * }</pre>
  * Reading also accepts a JSON number that the codec could have written, and reads an empty string as {@code null}.
  */
@@ -120,7 +120,10 @@ public @interface AsString {
     long epoch() default -1;
 
     /**
-     * {@link Codec#FRIENDLY}: the time zone of the date and time.
+     * {@link Codec#FRIENDLY}: the time zone of the date and time. In a zone that sets its clocks back, two different ids
+     * can have the same text in the repeated hour, and one of them reads back as the other: set a fixed offset, such as
+     * {@code "+02:00"} for Europe/Berlin. Texts written before such a change can then read back as other ids. Nothing checks
+     * this, not even at start.
      *
      * @return the zone id, empty for the system default
      */
@@ -132,7 +135,7 @@ public @interface AsString {
         TO_STRING,
         /** {@link me.ahoo.cosid.codec.Radix}. */
         RADIX,
-        /** {@link me.ahoo.cosid.codec.Friendly}: {@code yyyyMMddHHmmssSSS-node-seq}. */
+        /** {@link me.ahoo.cosid.codec.Friendly}: {@code yyyyMMddHHmmssSSS-node-seq}; see {@link #zone()} for zones that repeat an hour. */
         FRIENDLY
     }
 

@@ -210,7 +210,7 @@ cosid:
 - 存储只声明一次,生成器各自引用,可以混用不同存储。
 - Snowflake 布局可在预设上覆盖 `epoch`、`unit`、`time-bits`、`node-bits`、`seq-bits`、`seq-reset-threshold`(#1336)。号段默认 `initial-offset` 为 1。
 - cosid80 复用同一组键(D36):`layout` 默认且只能是 `COSID_80`,`time-bits`/`node-bits`/`seq-bits`/`seq-reset-threshold` 可覆盖,`epoch`/`unit` 设置即报错;
-  codec 只能是一个 `radix`(62/36,`width`/`pad-start` 报错)或 `friendly`(`zone`、`pad-start`,默认 true)。
+  codec 只能是一个 `radix`(62/36,`width`/`pad-start` 报错)或 `friendly`(`zone`、`pad-start`,默认 true;`zone` 今后还会回拨时拒绝启动,须用固定偏移量,见 03 §1)。
 - `uuidv7`(D46)不需要 machine、存储或 `codec`;配置 `machine`、`ref` 或其他策略的无默认值键(如 `layout`、`store`、`period`、`codec`)会导致启动失败。
 - `cosid.namespace` 默认取 `spring.application.name`(D38),解析在 `CosIdAutoConfiguration` 中完成,`CosIdSpecs` 仍是纯函数;两者都未设置时用 `cosid` 并 WARN。
 - 未知的 `cosid.*` 键启动失败(`CosIdSpecs.UnknownKeys`,`cosid.stores.*.options`、集成与服务端键、系统属性与环境变量除外,R1-spring-03)。

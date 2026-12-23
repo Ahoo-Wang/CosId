@@ -10,6 +10,7 @@
 | store timeout above `reserve-timeout` | a caller that runs a refill itself is bounded by the store timeout: keep `timeout ≤ reserve-timeout` |
 | `NamespaceMismatchException` | the namespace was first used with another `{limit, tolerance, slotOffset}`: use the same `bits`, `tolerance` and `slot-offset` everywhere, or another namespace |
 | slots exhausted after `acquireTimeout` | every slot below `2^bits` is held: more instances than slots, or crashed holders whose leases have not expired yet (at most `ttl`) |
+| `a cosid80 id is only its text, but friendly text has no offset` | the zone of the codec, or the system zone if none is set, will set its clocks back, and two ids can then get one text: set a fixed offset on all instances together. The one in the message is right for hosts in that zone only ([which one](../../reference/config/generators.md#the-zone-of-friendly)) |
 | bean name taken | a generator's name collides with another bean: rename one |
 | cosid-server: no token configured | set `cosid.server.auth.tokens` or `clients`, or (only for trusted networks) `allow-anonymous: true` |
 

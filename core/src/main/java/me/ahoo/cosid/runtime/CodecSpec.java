@@ -40,7 +40,8 @@ public sealed interface CodecSpec {
     /**
      * {@code me.ahoo.cosid.codec.Friendly}; time-based generators only.
      *
-     * @param zone     the time zone
+     * @param zone     the time zone; the runtime warns at start about one that will set its clocks back, since two ids of
+     *                 the repeated hour can have the same text
      * @param padStart whether to pad the node and sequence
      */
     record Friendly(ZoneId zone, boolean padStart) implements CodecSpec {

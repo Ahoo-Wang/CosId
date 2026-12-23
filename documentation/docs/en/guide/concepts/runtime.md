@@ -71,7 +71,7 @@ uses without a name.
 
 1. Validate everything and report all problems at once, one per line. Examples: an unknown store, `nodeBits <
    machine.bits`, a store timeout above a segment's `reserveTimeout`, a time-based generator without `machine`, a
-   generator name with `/`.
+   generator name with `/`, `friendly` text of a `cosid80` in a zone that will set its clocks back.
 2. Open the stores that enabled generators or the machine use, and only those.
 3. Acquire the slot, if there is a time-based generator.
 4. Create the generators.

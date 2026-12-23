@@ -35,7 +35,7 @@ YAML 写作 `cosid.generators."[eshop-ordering.order]"`，properties 写作 `cos
 
 `cosid80` 以 `Layout.COSID_80`（自 Unix epoch 起的 44 位毫秒、20 位节点、16 位序列）为起点，总位数必须大于 63，且 `time-bits + seq-bits`
 不超过 63。其编解码器为单个项：`radix` 只接受 `radix` 62 或 36（各段宽度由布局决定，设置 `width`、`pad-start` 会报错），或 `friendly`，
-其 `pad-start` 生效（对应 4.x `cosid.generator.pad-start`）。
+其 `pad-start` 生效（对应 4.x `cosid.generator.pad-start`），其 `zone` 不能是今后还会把时钟往回拨的时区（见[下文](#friendly-的时区)）。
 
 ```yaml
 cosid:
@@ -44,7 +44,7 @@ cosid:
       strategy: cosid80
       node-bits: 16              # 4.x cosid.generator.machine-bit
       seq-reset-threshold: 1023  # 4.x cosid.generator.sequence-reset-threshold
-      codec: [ { friendly: { zone: Asia/Shanghai, pad-start: false } } ]
+      codec: [ { friendly: { zone: "+08:00", pad-start: false } } ]
 ```
 
 4.x 的 `cosid.generator.namespace`（多个服务共用机器号）对应命名 machine：生成器上的 `machine: <name>` 加
@@ -126,7 +126,7 @@ cosid:
 | 项 | 字段（默认值） | 说明 |
 |---|---|---|
 | `radix` | `radix`（`62`，2 到 62）、`width`（`Long.MAX_VALUE` 的位数）、`pad-start`（`false`） | 某个进制的文本 |
-| `friendly` | `zone`（系统时区）、`pad-start`（`true`） | `yyyyMMddHHmmssSSS-node-seq`；仅限时间型 |
+| `friendly` | `zone`（系统时区，见[下文](#friendly-的时区)）、`pad-start`（`true`） | `yyyyMMddHHmmssSSS-node-seq`；仅限时间型 |
 | `prefix` | 一个字符串 | |
 | `suffix` | 一个字符串 | |
 | `date-prefix` | `pattern`（`yyyyMMdd`）、`delimiter`（`-`）、`source`（`ID_TIME` 或 `NOW`）、`zone`（系统时区） | 在周期号段中为周期前缀（其 pattern 来自周期；要改写法用 `period` 项的 `pattern`） |
@@ -139,6 +139,37 @@ cosid:
 - `prefix`、`suffix` 与 `date-prefix` 按书写顺序包裹文本。
 - `periodic-segment`：要么第一项是 `date-prefix`（周期在最前，其余项编码数值），要么在周期应出现的位置放一个 `period` 项（见下）。
 - `cosid80`：一个 `radix` 或 `friendly` 项。
+
+### `friendly` 的时区
+
+friendly 文本是不带偏移量的本地时间，因此时区把时钟往回拨、某一小时重复出现时，同一节点的两个 ID 可能得到相同的文本
+（[原因](../../guide/concepts/layout-and-codecs.md#friendly-文本与夏令时)）。时区今后还会回拨时（包括未设置而使用的系统时区）：
+
+- `cosid80` **拒绝启动**：它的文本就是 ID。错误信息给出时区，以及该时区的主机应设置的固定偏移量。
+- `snowflake` 照常启动并记录一条警告：它的数值 ID 唯一，文本则不然。
+
+请设置该时区一年中最大的偏移量，不要用更小的；并加上引号：YAML 会把不带引号的 `+11:00` 读成数字。
+
+```yaml
+cosid:
+  generators:
+    token:
+      strategy: cosid80
+      codec: [ { friendly: { zone: "+02:00" } } ]   # 代替 Europe/Berlin；America/New_York 用 "-04:00"
+```
+
+- 如果 `cosid80` 已经在该时区发出过 ID，更小的偏移量（例如用 UTC 代替 Europe/Berlin）可能重复最近几小时的文本。
+- **不设置 `zone` 时，每台主机用的是各自的系统时区**，而错误信息只知道未能启动的那一台。请取所有发出过 ID 的主机一年中最靠东（最大）的偏移量：
+  UTC 即 `"+00:00"`，比 `"-04:00"` 靠东，而 `"-04:00"` 又比 `"-07:00"` 靠东。America/New_York 的笔记本上给出的 `"-04:00"`，会让原本在 UTC 运行的
+  生产主机后退四小时，可能重复它们的 ID。
+- 共用同一个机器命名空间的运行时，无论属于一个服务还是[多个服务](../../guide/concepts/slot-lease.md#跨服务全局唯一)，`cosid80` 都要使用相同的 `zone`，
+  即使它们的时区都不回拨：UTC 的实例接手 Asia/Shanghai 实例的槽位后，可能重复后者最近八小时的 ID。这一点没有任何检查。
+- 请让所有实例一起更改，不要先改其中一个，并且**回退到旧版本时保留固定偏移量**：冬令时期间原时区的时钟落后于新偏移量。使用新偏移量的实例停止后，
+  仍用原时区或改回原时区的实例若在此时启动，可能接手它的槽位，重复最近一小时的 ID。原时区处于最大偏移量时（夏令时期间），两者写出的文本相同，此时更改不会重复任何 ID。
+- 对 `cosid80`，即使所用时区可以启动，也最好设置固定偏移量，例如用 `"+08:00"` 代替 Asia/Shanghai。具名时区的行为取决于 JDK 的时区数据：
+  一次更新（往往随新的基础镜像而来）可能带来使启动被拒绝的变更，也可能带来已经把时钟拨回的变更，后者会不声不响地重复最近几小时的 ID。
+- 夏令时期间文本与原来一致；冬令时期间文本比当地时钟快一小时。
+- 更改之前写出的文本要用原时区解析：用新偏移量解析时，冬令时的文本会早一小时，对 `snowflake` 来说就是另一个 ID。
 
 ### 周期在文本中的位置（周期号段）
 

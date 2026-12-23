@@ -67,7 +67,8 @@ public final class CosIdRuntime implements AutoCloseable {
      * @return the started runtime
      * @throws me.ahoo.cosid.CosIdException if the spec is invalid (a time-based generator without a machine, a layout
      *                                      narrower than the machine bits, an unknown store, a store timeout above the
-     *                                      reserve timeout, ...) or a step fails
+     *                                      reserve timeout, cosid80 friendly text in a zone that will set its clocks back, ...)
+     *                                      or a step fails
      */
     public static CosIdRuntime start(RuntimeSpec spec, RuntimeOptions options) {
         return start(spec, options, RuntimeParts::ownExecutor);

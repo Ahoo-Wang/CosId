@@ -25,10 +25,12 @@ import me.ahoo.cosid.CosIdException;
 import me.ahoo.cosid.codec.DatePrefix;
 import me.ahoo.cosid.codec.Radix;
 import me.ahoo.cosid.runtime.CodecSpec;
+import me.ahoo.cosid.runtime.CosIdRuntime;
 import me.ahoo.cosid.runtime.GeneratorSpec;
 import me.ahoo.cosid.runtime.GroupedCodecSpec;
 import me.ahoo.cosid.runtime.MachineSpec;
 import me.ahoo.cosid.runtime.PartsCodecSpec;
+import me.ahoo.cosid.runtime.RuntimeOptions;
 import me.ahoo.cosid.runtime.RuntimeSpec;
 import me.ahoo.cosid.runtime.StoreSpec;
 import me.ahoo.cosid.segment.BatchPolicy;
@@ -759,5 +761,32 @@ class CosIdSpecsTest {
         assertThat(invalid.getMessage(), containsString("spring.application.name [Order Service] is no valid namespace"));
         assertThat(invalid.getMessage(), containsString("set cosid.namespace"));
         assertEquals("orders", CosIdSpecs.toSpec(bind(), "orders", ZONE).namespace());
+    }
+
+    /** Starts a cosid80 generator whose friendly item is {@code friendly}, in an application of the system zone Australia/Sydney. */
+    private static void startInSydney(String friendly) throws IOException {
+        MutablePropertySources sources = new MutablePropertySources();
+        yaml(sources, "application", """
+            cosid:
+              namespace: app
+              machine: { static: { slot: 1 } }
+              generators:
+                token: { strategy: cosid80, codec: [ { friendly: %s } ] }
+            """.formatted(friendly));
+        RuntimeSpec spec = CosIdSpecs.toSpec(CosIdSpecs.bind(ConfigurationPropertySources.from(sources), PlaceholdersResolver.NONE),
+            ZoneId.of("Australia/Sydney"));
+        CosIdRuntime.start(spec, RuntimeOptions.builder().time(() -> Instant.parse("2024-06-01T00:00:00Z").toEpochMilli()).build()).close();
+    }
+
+    @Test
+    void aCosId80InASystemZoneThatSetsItsClocksBackStartsWithTheOffsetTheMessageNames() throws IOException {
+        // Nobody set the zone, and the text of such an id is all there is of it: two ids of the repeated hour would be one.
+        CosIdException refused = assertThrows(CosIdException.class, () -> startInSydney("{}"));
+        assertThat(refused.getMessage(), containsString("generator [token]: a cosid80 id is only its text"));
+        assertThat(refused.getMessage(), containsString("the zone [Australia/Sydney] (the system zone, if you set none)"));
+        assertThat(refused.getMessage(), containsString("for hosts in [Australia/Sydney] that is \"+11:00\""));
+        startInSydney("{ zone: \"+11:00\" }");
+        // Why the message quotes it: without quotes, YAML reads a number in base 60.
+        assertThrows(Exception.class, () -> startInSydney("{ zone: +11:00 }"));
     }
 }

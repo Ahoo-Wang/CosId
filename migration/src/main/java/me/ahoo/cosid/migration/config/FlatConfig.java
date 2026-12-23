@@ -15,7 +15,6 @@ package me.ahoo.cosid.migration.config;
 
 import me.ahoo.cosid.migration.MigrationAbortedException;
 
-import com.fasterxml.jackson.core.JsonParser;
 import com.fasterxml.jackson.core.JsonToken;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -157,9 +156,9 @@ public final class FlatConfig {
      * expanded copy of the file instead.
      */
     private static void refuseAnchorsAndMerges(String source, String text) throws IOException {
-        try (JsonParser parser = YAML.getFactory().createParser(text)) {
+        try (YAMLParser parser = (YAMLParser) YAML.getFactory().createParser(text)) {
             while (parser.nextToken() != null) {
-                if (parser instanceof YAMLParser yaml && yaml.isCurrentAlias()) {
+                if (parser.isCurrentAlias()) {
                     throw new MigrationAbortedException(source + ": YAML aliases (*name) are not expanded here, so the settings they"
                         + " share would be lost; pass an expanded copy of the file without anchors, aliases or merge keys");
                 }

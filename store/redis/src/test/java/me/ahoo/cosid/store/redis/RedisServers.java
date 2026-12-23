@@ -138,7 +138,8 @@ final class RedisServers {
     }
 
     /**
-     * A new primary with one replica, connected and in sync. Each call starts its own pair, so a test may break it.
+     * A new primary with one replica, connected and in sync, {@code primary} and {@code replica} on their network. Each
+     * call starts its own pair, so a test may break it.
      *
      * @return the pair
      */
@@ -147,7 +148,7 @@ final class RedisServers {
         GenericContainer<?> primary = new GenericContainer<>(IMAGE).withExposedPorts(PORT).withNetwork(network).withNetworkAliases("primary")
             .withCommand("redis-server", "--repl-diskless-sync-delay", "0");
         primary.start();
-        GenericContainer<?> replica = new GenericContainer<>(IMAGE).withExposedPorts(PORT).withNetwork(network)
+        GenericContainer<?> replica = new GenericContainer<>(IMAGE).withExposedPorts(PORT).withNetwork(network).withNetworkAliases("replica")
             .withCommand("redis-server", "--replicaof", "primary", String.valueOf(PORT));
         replica.start();
         Replicated replicated = new Replicated(primary, replica,
@@ -196,6 +197,13 @@ final class RedisServers {
             }
             connection.sync().set("cosid-test:sync", UUID.randomUUID().toString());
             return connection.sync().waitForReplication(1, 1000) >= 1;
+        }
+
+        void stop() {
+            primary.shutdown();
+            replica.shutdown();
+            replicaContainer.stop();
+            primaryContainer.stop();
         }
     }
 

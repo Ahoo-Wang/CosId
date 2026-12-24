@@ -232,5 +232,11 @@ class ClusterRedirectTest {
         LettuceRedisScripts missing = LettuceRedisScripts.of(uncovered, Duration.ofSeconds(1), 1, refreshes::incrementAndGet);
         assertThrows(RedisStoreException.class, () -> eval(missing));
         assertEquals(2, refreshes.get(), "uncovered slot triggers topology refresh");
+
+        Node demoted = new Node("demoted", 7000, redirecting("READONLY You can't write against a read only replica."));
+        LettuceRedisScripts readOnly = LettuceRedisScripts.of(cluster(demoted), Duration.ofSeconds(1), 1, refreshes::incrementAndGet);
+        assertThrows(RedisStoreException.class, () -> eval(readOnly));
+        assertEquals(List.of("evalsha"), demoted.commands, "READONLY does not retry writes");
+        assertEquals(3, refreshes.get(), "READONLY triggers topology refresh");
     }
 }

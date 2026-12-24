@@ -221,11 +221,15 @@ cosid:
       store: db
       period: YEAR
       zone: Asia/Shanghai
+      max-batch: 1000                    # bound reserved ids against the 6-digit yearly space
       codec:
         - radix: { radix: 10, width: 6, pad-start: true }
         - period: { delimiter: "-" }
         - prefix: "BIZ-"                 # BIZ-2026-000042
 ```
+
+For fixed-width codecs with a small numeric space (such as 6 decimal digits), set `max-batch` (or `lookahead: 0s`) to
+cap how many ids a sustained burst or restart can reserve per period.
 
 Without the period in the text (`enabled: false`), the text cannot tell the period, so `GroupedCodec.decode` is not
 supported (`UnsupportedOperationException`). A list holds at most one `period` item, and only periodic segments take

@@ -585,8 +585,8 @@ class SegmentGeneratorTest {
         BatchPolicy policy = policy(100, Duration.ofSeconds(1), 10_000, Duration.ofSeconds(3), Optional.empty());
         try (SegmentGenerator generator = generator(policy, Runnable::run, time)) {
             assertThat(generator.batch(), is(100L));
-            // 100 values per 10ms = 10 per ms: a 1s budget is 10_000, the cap.
-            for (int i = 0; i < 2000; i++) {
+            // 100 values per 10ms = 10 per ms sustained across more than one lookahead: a 1s budget is 10_000, the cap.
+            for (int i = 0; i < 20_000; i++) {
                 generator.generate();
                 if (i % 10 == 0) {
                     time.advance(1);
@@ -670,8 +670,95 @@ class SegmentGeneratorTest {
     }
 
     @Test
+    void tightBurstDoesNotOverReserveIds() {
+        // #1545: a single tight burst of ~250 IDs on BatchPolicy.DEFAULT must not extrapolate a sub-millisecond range
+        // into 100k+ reservations.
+        ManualTime time = new ManualTime(0);
+        try (SegmentGenerator generator = generator(BatchPolicy.DEFAULT, Runnable::run, time)) {
+            for (int i = 0; i < 250; i++) {
+                generator.generate();
+            }
+            long reserved = store.reserved().stream().mapToLong(range -> range.end() - range.start()).sum();
+            assertThat(reserved, lessThanOrEqualTo(1_000L));
+            assertThat(generator.batch(), lessThanOrEqualTo(500L));
+            assertThat(generator.held(), lessThanOrEqualTo(500L));
+        }
+        // Ten restarts each bursting 250 IDs stay well inside a 6-digit periodic segment space [0, 999_999].
+        FakeRangeStore shared = new FakeRangeStore();
+        for (int restart = 0; restart < 10; restart++) {
+            try (SegmentGenerator generator = new SegmentGenerator("invoice", "app/invoice/2026", shared,
+                BatchPolicy.DEFAULT, Runnable::run, new ManualTime(0), GeneratorListener.NOOP)) {
+                for (int i = 0; i < 250; i++) {
+                    generator.generate();
+                }
+            }
+        }
+        long totalAfterRestarts = shared.reserved().stream().mapToLong(range -> range.end() - range.start()).sum();
+        assertThat(totalAfterRestarts, lessThanOrEqualTo(10_000L));
+        // Step 1000 with a burst of 2_500 IDs similarly stays proportional instead of jumping past 1_000_000.
+        FakeRangeStore stepThousand = new FakeRangeStore();
+        try (SegmentGenerator generator = new SegmentGenerator("order", "app/order", stepThousand,
+            BatchPolicy.DEFAULT.withStep(1_000), Runnable::run, new ManualTime(0), GeneratorListener.NOOP)) {
+            for (int i = 0; i < 2_500; i++) {
+                generator.generate();
+            }
+            long reserved = stepThousand.reserved().stream().mapToLong(range -> range.end() - range.start()).sum();
+            assertThat(reserved, lessThanOrEqualTo(10_000L));
+        }
+    }
+
+    @Test
+    void maxBatchBoundsReadyQueueUnderHighRate() {
+        // #1545: lowering maxBatch must reliably bound the ready queue instead of buffering up to 64 batches.
+        ManualTime time = new ManualTime(0);
+        BatchPolicy policy = policy(100, Duration.ofSeconds(1), 1_000, Duration.ofSeconds(3), Optional.empty());
+        try (SegmentGenerator generator = generator(policy, Runnable::run, time)) {
+            long maxHeld = 0;
+            // 100 values/ms = 100_000/s (100x maxBatch) sustained for 2 seconds.
+            for (int i = 0; i < 200_000; i++) {
+                generator.generate();
+                if (i % 100 == 0) {
+                    time.advance(1);
+                }
+                if (i % 1_000 == 0) {
+                    maxHeld = Math.max(maxHeld, generator.held());
+                }
+            }
+            assertThat(generator.batch(), is(1_000L));
+            assertThat(generator.held(), lessThanOrEqualTo(2_000L));
+            assertThat(maxHeld, lessThanOrEqualTo(3_000L));
+            for (Range range : store.reserved()) {
+                assertThat(range.end() - range.start(), lessThanOrEqualTo(1_000L));
+            }
+        }
+    }
+
+    @Test
+    void expiredRangeAfterIdleDecaysBatchBackToStep() {
+        ManualTime time = new ManualTime(0);
+        BatchPolicy policy = policy(100, Duration.ofSeconds(1), 10_000, Duration.ofSeconds(3), Optional.of(Duration.ofSeconds(10)));
+        try (SegmentGenerator generator = generator(policy, Runnable::run, time)) {
+            // Sustain 10 values/ms for 2 seconds so batch reaches 10_000.
+            for (int i = 0; i < 20_000; i++) {
+                generator.generate();
+                if (i % 10 == 0) {
+                    time.advance(1);
+                }
+            }
+            assertThat(generator.batch(), is(10_000L));
+            // Sit idle for 60 seconds (past rangeTtl = 10s), then take one value.
+            time.advance(60_000);
+            int reservesBefore = store.reserved().size();
+            generator.generate();
+            assertThat(generator.batch(), is(100L));
+            Range afterIdle = store.reserved().get(reservesBefore);
+            assertThat(afterIdle.end() - afterIdle.start(), is(100L));
+        }
+    }
+
+    @Test
     void aBatchNearLongMaxStillRefills() {
-        // batch * MAX_READY_RANGES would wrap negative: the refill must still start, not busy-loop.
+        // A batch near Long.MAX_VALUE must not wrap the refill target negative or busy-loop.
         long step = Long.MAX_VALUE / 32;
         BatchPolicy huge = BatchPolicy.builder()
             .step(step)

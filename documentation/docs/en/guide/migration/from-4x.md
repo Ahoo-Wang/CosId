@@ -342,8 +342,9 @@ protect them.
    value of every segment.
 3. **(Recommended) Seal by hand**: atomically add a large number to the 4.x value (for example `2^40` =
    `1099511627776`), then take `last_max_id = sealed value − 2^40`. Every fetch before the seal is counted, and a
-   forgotten 4.x instance gets ranges far away from 5.0's. On a rollback 4.x continues from the larger value, still
-   without repeats; without the seal a rollback needs one more step (see [Rollback](#rollback)).
+   forgotten 4.x instance gets ranges far away from 5.0's. On a rollback 4.x continues from the larger value for each
+   sealed key, still without repeats; without the seal, or for any new key 5.0 opened after the migration, a rollback
+   needs one more step (see [Rollback](#rollback)).
 
    | 4.x backend | Seal (returns or reads back the sealed value) |
    |---|---|
@@ -379,13 +380,38 @@ trial run, say), it no longer has any effect: make sure the key does not exist i
 
 Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by side on the way back either.
 
-- **Segments, sealed** (`apply` without `--no-seal-source`, or the manual seal): 4.x can start again as it is. The seal
-  moved each 4.x value up by the seal gap (2^40), above every id 5.0 issued from the key, as long as 5.0 reserved
-  fewer than 2^40 ids on it.
+- **Segments, sealed — existing keys only** (`apply` without `--no-seal-source`, or the manual seal): `apply` seals only
+  the 4.x keys that existed in the 4.x store when it ran (listed in `apply-result.json`). Those keys can be reused by
+  4.x as they are: the seal moved each of them up by the seal gap (2^40), above every id 5.0 issued from the key, as
+  long as 5.0 reserved fewer than 2^40 ids on it. **Sealing does not protect keys that 5.0 created after `apply`** (see
+  the next item).
+- **New segment keys opened by 5.0 after `apply` (sealed or not)**: **do not start 4.x as it is** if 5.0 opened any new
+  range key after migration — for example, a new day, month, or year period of a periodic (grouped) segment, or a plain
+  segment that did not exist in the 4.x store at `apply` time (`--allow-new`, or a segment added later). None of those
+  keys exist in the 4.x store, so `apply` never sealed them. When 4.x starts, it auto-initializes a missing key at its
+  configured offset (`0` by default) and reissues ids 5.0 already issued in that period or segment; because `config`
+  keeps the 4.x grouped text format, the reissued string ids collide directly.
+
+  Before starting 4.x, check the 5.0 store for every range key of the namespace that was not already sealed in 4.x
+  (`cosid_range` in JDBC/MongoDB, `cosid:{<ns>/*}` in Redis, `/cosid/range/<ns>/…` in ZooKeeper; see
+  [backends](../backends/index.md)), read its 5.0 `next` value, and initialize the matching 4.x counter to **at least
+  `next`** (or `next + sealGap`, for example `next + 1099511627776`):
+
+  | 4.x backend | Initialize the missing 4.x counter (`<next>` ≥ 5.0 `next`, or `next + sealGap`) |
+  |---|---|
+  | JDBC | `insert into cosid (name, last_max_id, last_fetch_time) values ('shop.order@20261225', <next>, 0);` |
+  | Redis | `SET "cosid:{shop.order@20261225}.adder" <next>` |
+  | MongoDB | `db.cosid.insertOne({_id: "shop.order@20261225", lastMaxId: NumberLong("<next>"), lastFetchTime: NumberLong("0")})` |
+  | ZooKeeper | no shell command does it: create the node `/cosid/shop.order@20261225` with the 8-byte big-endian value using a ZooKeeper client (Curator `create().creatingParentsIfNeeded().forPath(...)`), while every 4.x and 5.0 instance is stopped |
+
+  Use the 4.x key name: `{ns}.{name}` for a plain segment (`{ns}.__share__` for the share, the original 4.x name before
+  `--rename`, and its own 4.x namespace if it had one), or `{ns}.{name}@{groupKey}` for a periodic segment, with
+  `{groupKey}` formatted in the **4.x `group.pattern`** (for example `20261225` for `yyyyMMdd`, or `261225` if 4.x used
+  `yyMMdd`).
 - **Segments, not sealed** (`apply --no-seal-source`, or a manual migration without step 3): **do not start 4.x as it
   is**. 4.x continues from its `last_max_id`, and 5.0 issued from `last_max_id + 1` on: 4.x would issue those ids
-  again. Before starting 4.x, move each 4.x value above everything 5.0 reserved on the key, for example by adding the
-  seal gap now, with the commands of [the manual seal](#plain-segments):
+  again. Before starting 4.x, move each migrated 4.x value above everything 5.0 reserved on the key, for example by
+  adding the seal gap now, with the commands of [the manual seal](#plain-segments):
 
   | 4.x backend | Move the 4.x value up |
   |---|---|
@@ -395,7 +421,8 @@ Stop every 5.0 instance of the namespace first: 4.x and 5.0 do not run side by s
   | ZooKeeper | no shell command does it: write the 8-byte big-endian value of the node `/cosid/shop.order` with a ZooKeeper client (Curator `setData`), while every 4.x and 5.0 instance is stopped |
 
   Adding 2^40 is enough while 5.0 reserved fewer than 2^40 ids on the key; otherwise set the 4.x value to at least the
-  largest id 5.0 reserved. Do it for every migrated key, the share (`{ns}.__share__`) and the periodic keys included.
+  largest id 5.0 reserved (or 5.0's `next`). Do it for every migrated key, the share (`{ns}.__share__`) and the migrated
+  periodic keys included — and initialize any new key 5.0 opened after `apply` as described above.
 - **Time-based ids**: wait until the last 5.0 ceiling has passed (the lease `ttl` plus `tolerance`, 31s by default)
   before starting 4.x again.
 - **Friendly text of the CosIdGenerator**, where 5.0 ran in another zone than 4.x wrote in, a fixed offset or the zone of

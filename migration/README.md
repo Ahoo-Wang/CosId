@@ -65,15 +65,31 @@ timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allo
    `java -jar cosid-migration.jar purge --to jdbc:... --namespace shop --before 20250101 --dry-run`, then with
    `--confirm-stopped` instead of `--dry-run`.
 
-**Rollback** to 4.x, after stopping 5.0: sealed segments are safe, the seal moved the 4.x values `2^40` up. **Without
-the seal (`--no-seal-source`) 4.x would issue again what 5.0 issued from `lastMaxId + 1`**: before starting 4.x, move
-each migrated 4.x value above everything 5.0 reserved on the key (add the seal gap by hand; the commands per backend
-are in the migration guide, "Rollback"). For time-based ids, wait until the last 5.0 ceiling has passed (the lease
-`ttl` plus `tolerance`, 31s by default) before starting 4.x again. Where a friendly CosIdGenerator ran in 5.0 in another
-zone than 4.x wrote in, a fixed offset as `config` writes it or the zone of other servers (`--zone`), set
-`cosid.generator.zone-id` of every 4.x server to that one too (`"+02:00"` in YAML, without the quotes in `.properties`): in its own zone 4.x is behind the texts 5.0 wrote whenever that zone is at a
-smaller offset (by an hour in winter, for most; by hours for servers further west), and would write them again. Or wait that difference in
-addition.
+**Rollback** to 4.x, after stopping every 5.0 instance:
+
+- **Sealed segments (existing keys only)**: `apply` seals only the 4.x keys that existed in the 4.x store when it ran
+  (recorded in `apply-result.json`). Those sealed keys are safe as-is while 5.0 reserved fewer than `2^40` ids on each,
+  because the seal moved their 4.x values `2^40` up.
+- **New segment keys opened by 5.0 after `apply` (sealed or not)**: **sealing does not protect keys that did not exist
+  in the 4.x store at `apply` time** — such as new periods opened by a periodic segment while 5.0 ran (a new day, month,
+  or year), or newly created plain segments (`--allow-new`). Starting 4.x as-is auto-initializes each missing counter at
+  its configured offset (`0` by default) and reissues ids 5.0 already issued (with `config` keeping the 4.x grouped text
+  format, the string ids collide directly). Before starting 4.x, initialize each matching 4.x counter (formatting periodic
+  keys as `{ns}.{name}@{groupKey}` with the 4.x `group.pattern`) to at least the 5.0 `next` value (or `next + sealGap`):
+  - JDBC: `insert into cosid (name, last_max_id, last_fetch_time) values ('shop.order@20261225', <next>, 0);`
+  - Redis: `SET "cosid:{shop.order@20261225}.adder" <next>`
+  - MongoDB: `db.cosid.insertOne({_id: "shop.order@20261225", lastMaxId: NumberLong("<next>"), lastFetchTime: NumberLong("0")})`
+  - ZooKeeper: create `/cosid/shop.order@20261225` with the 8-byte big-endian value via a ZooKeeper client (Curator `create().creatingParentsIfNeeded().forPath(...)`) while every 4.x and 5.0 instance is stopped.
+- **Unsealed segments (`--no-seal-source`)**: **4.x would issue again what 5.0 issued from `lastMaxId + 1`**. Before
+  starting 4.x, move each migrated 4.x value above everything 5.0 reserved on the key (add the seal gap by hand; the
+  per-backend commands are in the migration guide, "Rollback"), and initialize any new 5.0 keys as above.
+- **Time-based ids**: wait until the last 5.0 ceiling has passed (the lease `ttl` plus `tolerance`, 31s by default)
+  before starting 4.x again.
+- **Friendly `CosIdGenerator` zone**: where a friendly CosIdGenerator ran in 5.0 in another zone than 4.x wrote in, a
+  fixed offset as `config` writes it or the zone of other servers (`--zone`), set `cosid.generator.zone-id` of every 4.x
+  server to that one too (`"+02:00"` in YAML, without the quotes in `.properties`): in its own zone 4.x is behind the
+  texts 5.0 wrote whenever that zone is at a smaller offset (by an hour in winter, for most; by hours for servers further
+  west), and would write them again. Or wait that difference in addition.
 
 **A forgotten 4.x instance** after `apply --observe 0`: the seal keeps its new ranges `2^40` above 5.0's, and `verify`
 reports the segment as grown. It cannot keep its time-based ids apart, which is what the quiet period is for.

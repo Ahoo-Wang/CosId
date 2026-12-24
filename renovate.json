@@ -69,6 +69,17 @@
       "description": "The esbuild override of the documentation site follows Vite 6, built for esbuild 0.25: with 0.28 the site build fails to lower destructuring in the mermaid chunk for Vite's browser targets (#1407)",
       "matchPackageNames": ["esbuild"],
       "allowedVersions": "<0.26.0"
+    },
+    {
+      "description": "The vite override of the documentation site stays on Vite 6 while the site uses VitePress 1.x, which is bound to Vite 6 (matching the esbuild <0.26.0 rule)",
+      "matchFileNames": ["documentation/**"],
+      "matchPackageNames": ["vite"],
+      "allowedVersions": "<7"
+    },
+    {
+      "description": "DockerHub tag lookups can omit release timestamps (e.g. HTTP 403 on paginated tag queries), which stalls updates indefinitely under minimumReleaseAge; enforce the 1-day cooldown when a timestamp is available, but do not block updates missing one",
+      "matchDatasources": ["docker"],
+      "minimumReleaseAgeBehaviour": "timestamp-optional"
     }
   ]
 }

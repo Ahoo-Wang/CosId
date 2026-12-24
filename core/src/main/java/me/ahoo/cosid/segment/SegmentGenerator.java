@@ -57,11 +57,6 @@ import java.util.concurrent.locks.ReentrantLock;
 public final class SegmentGenerator implements IdGenerator, AutoCloseable {
     static final long INITIAL_BACKOFF_MILLIS = 100;
     static final long MAX_BACKOFF_MILLIS = 5_000;
-    /**
-     * The ready queue holds at most this many batches: enough runway that a refill thread descheduled for a few
-     * milliseconds under full load leaves no caller waiting, bounded when the budget is far above {@code maxBatch}.
-     */
-    static final long MAX_READY_RANGES = 64;
     /** How long a caller spins for another caller's range switch before it parks on the lock. */
     private static final int SWITCH_SPINS = 1 << 12;
     /** The terminal sentinel: it never issues, so the hot path needs no closed check. */
@@ -306,16 +301,19 @@ public final class SegmentGenerator implements IdGenerator, AutoCloseable {
 
     /**
      * Moves from {@code used} (the current cursor, used up or expired) to the next ready range that has not expired,
-     * or to an empty cursor, so that the used-up cursor is not incremented any further. A range used up (not expired)
-     * feeds the rate estimate.
+     * or to an empty cursor, so that the used-up cursor is not incremented any further. Records the values actually
+     * taken from {@code used} so both exhaustion and expiry after an idle period update the rate estimate.
      *
      * @return the previous batch size if the estimate changed it, otherwise {@code -1}
      */
     private long advanceLocked(RangeCursor used, long now) {
         long resizedFrom = -1;
         // Without a lookahead the estimate never changes the batch (it stays at step): no sample is taken.
-        if (prefetching && currentSize > 0 && !(used instanceof ExpiringRangeCursor expiring && now >= expiring.expiresAtMillis())) {
-            resizedFrom = sizer.record(currentSize, now - currentSinceMillis);
+        if (prefetching && currentSize > 0) {
+            long taken = used instanceof ExpiringRangeCursor expiring && now >= expiring.expiresAtMillis()
+                ? Math.max(0L, currentSize - used.untaken())
+                : currentSize;
+            resizedFrom = sizer.record(taken, now - currentSinceMillis);
         }
         currentSize = 0;
         while (!ready.isEmpty()) {
@@ -336,19 +334,15 @@ public final class SegmentGenerator implements IdGenerator, AutoCloseable {
 
     /**
      * Starts a refill when none is in flight and no backoff is pending, and the ready ranges hold less than the
-     * lookahead budget (the estimated rate times {@code lookahead}), at least a batch and at most
-     * {@value #MAX_READY_RANGES} batches; without prefetching, when no value is left at all. The caller submits it
-     * after unlocking.
+     * current batch size (bounded by {@code maxBatch}); without prefetching, when no value is left at all. The caller
+     * submits it after unlocking.
      */
     private long maybeRefillLocked(long now) {
         if (refilling || current == CLOSED || now < retryAfterMillis) {
             return 0;
         }
         long batch = sizer.batch();
-        // Saturating: a batch near Long.MAX_VALUE must not wrap the target negative, or no refill would ever start.
-        long readyCap = batch > Long.MAX_VALUE / MAX_READY_RANGES ? Long.MAX_VALUE : batch * MAX_READY_RANGES;
-        if (prefetching ? readyValues >= Math.min(Math.max(batch, sizer.budget()), readyCap)
-            : current.remaining(now) + readyValues > 0) {
+        if (prefetching ? readyValues >= batch : current.remaining(now) + readyValues > 0) {
             return 0;
         }
         refilling = true;

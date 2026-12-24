@@ -17,15 +17,22 @@ import java.time.Duration;
 
 /**
  * Sizes reservations by a time budget (04-segment.md §2): {@code min(maxBatch, roundUpToStep(rate * lookahead))}, at
- * least {@code step}. The rate is estimated from how fast whole ranges are used up, smoothed so that one burst does
- * not size the next reservation alone. Not thread-safe: the generator calls it under its switch lock.
+ * least {@code step}. The rate is measured over windows of at least {@code lookahead}, so a short burst never
+ * extrapolates a sub-lookahead range into a full lookahead of traffic, and decays exponentially across idle windows.
+ * Not thread-safe: the generator calls it under its switch lock.
  */
 public final class BatchSizer {
     private final long step;
     private final long maxBatch;
     private final double lookaheadMillis;
-    /** Values per millisecond; 0 until a range was used up. */
+    /** Smoothed values per millisecond from completed windows; 0 before the first full window. */
+    private double committedRate;
+    /** Effective values per millisecond; 0 before the first record. */
     private double rate;
+    /** Values consumed in the current incomplete window. */
+    private long windowValues;
+    /** Milliseconds elapsed in the current incomplete window. */
+    private long windowElapsedMillis;
     private long batch;
 
     /**
@@ -38,7 +45,7 @@ public final class BatchSizer {
     public BatchSizer(long step, long maxBatch, Duration lookahead) {
         this.step = step;
         this.maxBatch = maxBatch;
-        this.lookaheadMillis = lookahead.toNanos() / 1_000_000.0;
+        this.lookaheadMillis = lookahead.getSeconds() * 1_000.0 + lookahead.getNano() / 1_000_000.0;
         this.batch = step;
     }
 
@@ -56,25 +63,48 @@ public final class BatchSizer {
     }
 
     /**
-     * The values the lookahead needs at the estimated rate.
+     * The values the lookahead needs at the estimated rate, capped by {@code maxBatch}.
      *
-     * @return {@code rate * lookahead}, 0 before the first estimate
+     * @return {@code min(maxBatch, rate * lookahead)}, 0 before the first estimate
      */
     public long budget() {
         double budget = rate * lookaheadMillis;
-        return budget >= Long.MAX_VALUE / 2.0 ? Long.MAX_VALUE / 2 : (long) budget;
+        return budget >= maxBatch ? maxBatch : (long) budget;
     }
 
     /**
      * Records that {@code values} were used up in {@code elapsedMillis}.
      *
-     * @param values        the size of the range used up
-     * @param elapsedMillis how long it lasted; less than a millisecond counts as one
+     * @param values        the number of values consumed
+     * @param elapsedMillis how long it lasted; negative values count as zero
      * @return the previous batch size if the batch changed, otherwise {@code -1}
      */
     public long record(long values, long elapsedMillis) {
-        double sample = (double) values / Math.max(1L, elapsedMillis);
-        rate = rate == 0 ? sample : (rate + sample) / 2;
+        if (lookaheadMillis <= 0.0) {
+            return -1L;
+        }
+        long consumed = Math.max(0L, values);
+        long elapsed = Math.max(0L, elapsedMillis);
+        if (consumed == 0L && elapsed == 0L) {
+            return -1L;
+        }
+        windowValues = saturatedAdd(windowValues, consumed);
+        windowElapsedMillis = saturatedAdd(windowElapsedMillis, elapsed);
+        if (windowElapsedMillis >= lookaheadMillis) {
+            double sample = windowValues / (double) windowElapsedMillis;
+            if (committedRate == 0.0) {
+                committedRate = sample;
+            } else {
+                double decay = Math.pow(0.5, windowElapsedMillis / lookaheadMillis);
+                committedRate = committedRate * decay + sample * (1.0 - decay);
+            }
+            windowValues = 0L;
+            windowElapsedMillis = 0L;
+            rate = committedRate;
+        } else {
+            double windowRate = windowValues / lookaheadMillis;
+            rate = committedRate == 0.0 ? windowRate : Math.max(committedRate, (committedRate + windowRate) / 2.0);
+        }
         long previous = batch;
         batch = sizeOf(rate * lookaheadMillis);
         return batch == previous ? -1L : previous;
@@ -88,6 +118,11 @@ public final class BatchSizer {
             return maxBatch;
         }
         long steps = (long) Math.ceil(budget / step);
-        return Math.min(maxBatch, steps * step);
+        return steps > maxBatch / step ? maxBatch : steps * step;
+    }
+
+    private static long saturatedAdd(long a, long b) {
+        long sum = a + b;
+        return ((a ^ sum) & (b ^ sum)) < 0 ? Long.MAX_VALUE : sum;
     }
 }

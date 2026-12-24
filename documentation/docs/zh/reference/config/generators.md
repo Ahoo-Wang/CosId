@@ -190,11 +190,14 @@ cosid:
       store: db
       period: YEAR
       zone: Asia/Shanghai
+      max-batch: 1000                    # 在 6 位年度号码空间内约束预留上限
       codec:
         - radix: { radix: 10, width: 6, pad-start: true }
         - period: { delimiter: "-" }
         - prefix: "BIZ-"                 # BIZ-2026-000042
 ```
+
+使用数值空间较小的定宽编解码器（如 6 位十进制）时，建议显式设置 `max-batch`（或 `lookahead: 0s`），以约束持续突发或重启时每个周期的预留上限。
 
 文本不含周期（`enabled: false`）时，无法从文本得知周期，因此不支持 `GroupedCodec.decode`（抛出 `UnsupportedOperationException`）。一个列表至多有一个 `period` 项，且只有周期号段可以使用。`cosid-migration config` 会把 4.x 的设置转换为这些写法。
 

@@ -50,7 +50,7 @@ public final class BatchPolicy {
 }
 ```
 
-- 预留规模 = `min(maxBatch, roundUpToStep(速率估计 × lookahead))`,且不小于 `step`。按**时间预算**自适应,重启后不会一次烧掉大量号段。
+- 预留规模 = `min(maxBatch, roundUpToStep(速率估计 × lookahead))`,且不小于 `step`。按**时间预算**自适应,速率按不少于 `lookahead` 的观察窗口度量并随空闲时长指数衰减,短时突发不会放大为整秒预留,重启后不会一次烧掉大量号段。
 - `rangeTtl` 让多实例下的 ID 保持"趋势递增"(4.x 的 ttl 能力)。只有设置了它才启用带过期检查的游标实现,未设置时热路径没有额外开销。
 
 ### 2.1 内部结构
@@ -96,7 +96,7 @@ if f != null: 在锁外等待 f,最多 reserveTimeout
   亲自预留的调用方直接拿走区间的第一个值(`range.start()`,R1-core-04),只有 `[start + 1, end)` 非空时才放入 `ready`,不必再经过一次游标。
 - 每个返回的区间都与 `highWater`(已收到的最大值)比较,与之前的区间重叠即拒绝(视为补充失败),防止存储回退造成重号。
 - 慢路径先 `tryLock`,拿不到时短暂自旋等待其他线程完成切换;切换本身只在 `switchLock` 内进行。
-- 就绪队列按 lookahead 预算补充,至少一批、至多 64 批。
+- 就绪队列按当前批大小(受 `maxBatch` 上限约束)补充,余量低于一批时发起单飞补充,确保 `maxBatch` 能可靠封顶内存中的预留量。
 - `close()`:`current = CLOSED`,取消在途补充,丢弃 `ready`(S4 允许)。此后热路径必然进入慢路径并抛出 `IllegalStateException`,热路径不需要额外检查。
 
 ## 3. 周期号段(D5)

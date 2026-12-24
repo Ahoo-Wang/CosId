@@ -134,9 +134,3 @@ lock.
 ## Contributing
 
 Bug reports, ideas and pull requests are welcome. Read [CONTRIBUTING.md](./CONTRIBUTING.md) for the development setup, commit conventions, review and release process, and [SECURITY.md](./SECURITY.md) to report a vulnerability privately. The planned work is in the [roadmap](./docs/architecture/roadmap.md).
-
-## Community Partners and Sponsors
-
-<a href="https://www.jetbrains.com/?from=CosId" target="_blank">
-    <img src="./docs/jetbrains-logo.png" title="JetBrains" width=130 />
-</a>

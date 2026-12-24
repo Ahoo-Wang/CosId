@@ -39,6 +39,7 @@ import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.boot.context.properties.bind.PropertySourcesPlaceholdersResolver;
 import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
 import org.springframework.context.EnvironmentAware;
+import org.springframework.core.ResolvableType;
 import org.springframework.core.env.Environment;
 
 import java.time.ZoneId;
@@ -129,6 +130,8 @@ public class CosIdGeneratorRegistrar implements BeanDefinitionRegistryPostProces
         definition.getConstructorArgumentValues().addIndexedArgumentValue(1, name);
         definition.getConstructorArgumentValues().addIndexedArgumentValue(2, type);
         definition.setAttribute(FactoryBean.OBJECT_TYPE_ATTRIBUTE, type);
+        // AOT-generated definitions keep the target type but not the attribute (#1546).
+        definition.setTargetType(ResolvableType.forClassWithGenerics(GeneratorBean.class, type));
         definition.setDependsOn(RUNTIME_BEAN);
         definition.setRole(BeanDefinition.ROLE_APPLICATION);
         definition.setPrimary(RuntimeSpec.DEFAULT_GENERATOR.equals(name));

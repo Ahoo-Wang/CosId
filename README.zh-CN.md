@@ -119,9 +119,3 @@ public OrderService(IdGenerator ids, @Qualifier("order") IdGenerator orderIds, C
 ## 参与贡献
 
 欢迎提交问题、建议和 Pull Request。开发环境、提交规范、代码评审与发布流程见 [CONTRIBUTING.md](./CONTRIBUTING.md)；安全漏洞请按 [SECURITY.md](./SECURITY.md) 私下报告；后续规划见[路线图](./docs/architecture/roadmap.md)。
-
-## 社区合作伙伴与赞助商
-
-<a href="https://www.jetbrains.com/?from=CosId" target="_blank">
-    <img src="./docs/jetbrains-logo.png" title="JetBrains" width=130 />
-</a>

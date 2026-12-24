@@ -54,6 +54,8 @@ dependencies {
     // The native hints of every store provider (CosIdRuntimeHintsTest).
     testImplementation(project(":store:remote"))
     testImplementation("org.springframework.boot:spring-boot-test")
+    // TestCompiler: compiles and runs the AOT-generated context (CosIdGeneratorRegistrarAotTest).
+    testImplementation("org.springframework:spring-core-test")
     // ApplicationContextRunner's assertable context
     testImplementation("org.assertj:assertj-core")
     testImplementation("org.springframework.boot:spring-boot-actuator")

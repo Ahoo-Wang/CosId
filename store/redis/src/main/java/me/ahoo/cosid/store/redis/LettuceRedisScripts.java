@@ -13,6 +13,8 @@
 
 package me.ahoo.cosid.store.redis;
 
+import me.ahoo.cosid.store.StoreTimeoutException;
+
 import io.lettuce.core.RedisChannelHandler;
 import io.lettuce.core.RedisCommandExecutionException;
 import io.lettuce.core.RedisCommandTimeoutException;
@@ -21,6 +23,7 @@ import io.lettuce.core.RedisConnectionStateListener;
 import io.lettuce.core.RedisException;
 import io.lettuce.core.RedisFuture;
 import io.lettuce.core.RedisNoScriptException;
+import io.lettuce.core.RedisReadOnlyException;
 import io.lettuce.core.ScriptOutputType;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.api.async.RedisScriptingAsyncCommands;
@@ -40,9 +43,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -69,6 +75,8 @@ public final class LettuceRedisScripts implements RedisScripts {
     private static final Logger log = LoggerFactory.getLogger(LettuceRedisScripts.class);
     /** The redirects one call follows: a slot moved, then migrating, is two. */
     static final int MAX_REDIRECTS = 2;
+    /** Consecutive command timeouts on a store-managed standalone or Sentinel connection before resetting it. */
+    static final int CONSECUTIVE_TIMEOUT_THRESHOLD = 3;
     private final Targets targets;
     private final Duration timeout;
     private final int replicas;
@@ -97,13 +105,43 @@ public final class LettuceRedisScripts implements RedisScripts {
      */
     public static LettuceRedisScripts of(StatefulRedisConnection<String, String> connection, Duration timeout, int replicas) {
         Objects.requireNonNull(connection, "connection");
-        // The connections of a MultiDbClient are told by their package: older Lettuce versions do not have them.
-        if (replicas > 0 && (connection instanceof StatefulRedisMasterReplicaConnection
-            || connection.getClass().getName().startsWith("io.lettuce.core.failover."))) {
-            throw new IllegalArgumentException("WAIT " + replicas + " needs a connection to the primary itself: a master/replica or multi-database"
-                + " connection does not tell when it goes on with another one. Connect to the primary, or set wait to off (0 replicas)");
-        }
+        validateConnection(connection, replicas);
         return new LettuceRedisScripts(Targets.fixed(Target.on(connection, false)), timeout, replicas);
+    }
+
+    static LettuceRedisScripts of(ManagedConnection connection, Duration timeout, int replicas) {
+        Objects.requireNonNull(connection, "connection");
+        return new LettuceRedisScripts(new Targets() {
+            @Override
+            public Target of(String key) {
+                return Target.on(connection.acquire(), false);
+            }
+
+            @Override
+            public Target redirected(Redirect redirect) {
+                throw new RedisStoreException("Redis redirected a call outside a cluster: " + redirect);
+            }
+
+            @Override
+            public void onSuccess(Target target) {
+                connection.onSuccess(target.connection());
+            }
+
+            @Override
+            public void onReadOnly(Target target) {
+                connection.reset(target.connection(), "READONLY reply");
+            }
+
+            @Override
+            public void onTimeout(Target target) {
+                connection.onTimeout(target.connection());
+            }
+
+            @Override
+            public void onConnectionFailure(Target target) {
+                connection.reset(target.connection(), "connection failure");
+            }
+        }, timeout, replicas);
     }
 
     /**
@@ -168,10 +206,24 @@ public final class LettuceRedisScripts implements RedisScripts {
             }
 
             @Override
-            public void onConnectionFailure() {
+            public void onReadOnly(Target target) {
+                refresh(refreshTopology);
+            }
+
+            @Override
+            public void onConnectionFailure(Target target) {
                 refresh(refreshTopology);
             }
         }, timeout, replicas);
+    }
+
+    private static void validateConnection(StatefulRedisConnection<String, String> connection, int replicas) {
+        // The connections of a MultiDbClient are told by their package: older Lettuce versions do not have them.
+        if (replicas > 0 && (connection instanceof StatefulRedisMasterReplicaConnection
+            || connection.getClass().getName().startsWith("io.lettuce.core.failover."))) {
+            throw new IllegalArgumentException("WAIT " + replicas + " needs a connection to the primary itself: a master/replica or multi-database"
+                + " connection does not tell when it goes on with another one. Connect to the primary, or set wait to off (0 replicas)");
+        }
     }
 
     /**
@@ -244,7 +296,9 @@ public final class LettuceRedisScripts implements RedisScripts {
         try {
             for (int redirects = 0; ; redirects++) {
                 try {
-                    return run(target, sha, script, keyArray, argArray);
+                    List<Object> reply = run(target, sha, script, keyArray, argArray);
+                    targets.onSuccess(target);
+                    return reply;
                 } catch (RedisStoreException e) {
                     // MOVED and ASK: Redis did not run the script, so running it where they point is safe.
                     Optional<Redirect> redirect = Redirect.of(e.getCause());
@@ -255,16 +309,54 @@ public final class LettuceRedisScripts implements RedisScripts {
                 }
             }
         } catch (RedisStoreException e) {
-            if (isConnectionFailure(e.getCause())) {
-                targets.onConnectionFailure();
-            }
+            handleFailure(target, e.getCause());
             throw e;
         } catch (RedisException e) {
-            if (isConnectionFailure(e)) {
-                targets.onConnectionFailure();
-            }
+            handleFailure(target, e);
             throw new RedisStoreException("Redis failed: " + e.getMessage(), e);
         }
+    }
+
+    private void handleFailure(Target target, Throwable cause) {
+        if (isReadOnly(cause)) {
+            targets.onReadOnly(target);
+        } else if (isTimeout(cause)) {
+            targets.onTimeout(target);
+        } else if (isConnectionFailure(cause)) {
+            targets.onConnectionFailure(target);
+        } else if (cause == null || cause instanceof RedisCommandExecutionException) {
+            // The server answered (e.g., a non-READONLY error or WAIT with fewer replicas), so earlier timeouts are no
+            // longer consecutive.
+            targets.onSuccess(target);
+        }
+    }
+
+    static boolean isReadOnly(Throwable cause) {
+        Throwable current = cause;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (current instanceof RedisReadOnlyException) {
+                return true;
+            }
+            if (current instanceof RedisCommandExecutionException && current.getMessage() != null
+                && current.getMessage().startsWith("READONLY")) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
+    }
+
+    static boolean isTimeout(Throwable cause) {
+        Throwable current = cause;
+        for (int depth = 0; current != null && depth < 32; depth++) {
+            if (current instanceof StoreTimeoutException
+                || current instanceof TimeoutException
+                || current instanceof RedisCommandTimeoutException) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     static boolean isConnectionFailure(Throwable cause) {
@@ -437,13 +529,199 @@ public final class LettuceRedisScripts implements RedisScripts {
         }
     }
 
+    /**
+     * A store-managed standalone or Sentinel connection that closes and lazily replaces itself on {@code READONLY}
+     * replies, consecutive command timeouts, or connection failures so Lettuce re-resolves the endpoint or queries
+     * Sentinel for the new primary. Closing a replaced connection immediately marks it closed and disables its
+     * watchdog, preserving {@link ConnectionWatch} semantics for any in-flight {@code WAIT}.
+     */
+    static final class ManagedConnection implements AutoCloseable {
+        private final Supplier<StatefulRedisConnection<String, String>> connect;
+        private final Duration timeout;
+        private final int replicas;
+        private final int timeoutThreshold;
+        private final ReentrantLock connectLock = new ReentrantLock();
+        private final Object stateLock = new Object();
+        private volatile StatefulRedisConnection<String, String> current;
+        private final AtomicInteger consecutiveTimeouts = new AtomicInteger();
+        private volatile boolean closed;
+
+        ManagedConnection(StatefulRedisConnection<String, String> initial, Supplier<StatefulRedisConnection<String, String>> connect,
+                          Duration timeout, int replicas) {
+            this(initial, connect, timeout, replicas, CONSECUTIVE_TIMEOUT_THRESHOLD);
+        }
+
+        ManagedConnection(StatefulRedisConnection<String, String> initial, Supplier<StatefulRedisConnection<String, String>> connect,
+                          Duration timeout, int replicas, int timeoutThreshold) {
+            Objects.requireNonNull(initial, "initial");
+            this.connect = Objects.requireNonNull(connect, "connect");
+            this.timeout = Objects.requireNonNull(timeout, "timeout");
+            if (timeout.isNegative() || timeout.isZero()) {
+                throw new IllegalArgumentException("timeout must be positive: " + timeout);
+            }
+            if (replicas < 0) {
+                throw new IllegalArgumentException("replicas must not be negative: " + replicas);
+            }
+            if (timeoutThreshold < 1) {
+                throw new IllegalArgumentException("timeoutThreshold must be positive: " + timeoutThreshold);
+            }
+            validateConnection(initial, replicas);
+            this.replicas = replicas;
+            this.timeoutThreshold = timeoutThreshold;
+            this.current = initial;
+        }
+
+        StatefulRedisConnection<String, String> acquire() {
+            StatefulRedisConnection<String, String> connection = current;
+            if (connection != null && !closed) {
+                return connection;
+            }
+            if (closed) {
+                throw new RedisStoreException("Redis store is closed");
+            }
+            boolean locked;
+            try {
+                locked = connectLock.tryLock(timeout.toNanos(), TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new RedisStoreException("Interrupted waiting to reconnect to Redis", e);
+            }
+            if (!locked) {
+                throw RedisStoreException.timeout("Timed out waiting to reconnect to Redis within " + timeout,
+                    new TimeoutException("Timed out waiting to reconnect to Redis within " + timeout));
+            }
+            try {
+                if (closed) {
+                    throw new RedisStoreException("Redis store is closed");
+                }
+                connection = current;
+                if (connection != null) {
+                    return connection;
+                }
+                StatefulRedisConnection<String, String> opened;
+                try {
+                    opened = connect.get();
+                } catch (RedisCommandTimeoutException e) {
+                    throw RedisStoreException.timeout("Redis did not answer in time: " + e.getMessage(), e);
+                } catch (RedisException e) {
+                    throw new RedisStoreException("Redis failed: " + e.getMessage(), e);
+                }
+                if (opened == null) {
+                    throw new RedisStoreException("Redis client returned no connection");
+                }
+                try {
+                    validateConnection(opened, replicas);
+                } catch (RuntimeException e) {
+                    closeAsyncQuietly(opened);
+                    throw e;
+                }
+                boolean accepted = false;
+                synchronized (stateLock) {
+                    if (!closed) {
+                        consecutiveTimeouts.set(0);
+                        current = opened;
+                        accepted = true;
+                    }
+                }
+                if (!accepted) {
+                    closeAsyncQuietly(opened);
+                    throw new RedisStoreException("Redis store is closed");
+                }
+                return opened;
+            } finally {
+                connectLock.unlock();
+            }
+        }
+
+        void onSuccess(StatefulRedisConnection<String, String> connection) {
+            if (consecutiveTimeouts.get() != 0 && current == connection) {
+                synchronized (stateLock) {
+                    if (current == connection) {
+                        consecutiveTimeouts.set(0);
+                    }
+                }
+            }
+        }
+
+        void onTimeout(StatefulRedisConnection<String, String> failed) {
+            StatefulRedisConnection<String, String> toClose;
+            int count;
+            synchronized (stateLock) {
+                if (closed || current != failed) {
+                    return;
+                }
+                count = consecutiveTimeouts.incrementAndGet();
+                if (count < timeoutThreshold) {
+                    return;
+                }
+                current = null;
+                consecutiveTimeouts.set(0);
+                toClose = failed;
+            }
+            log.warn("Resetting Redis connection after {} consecutive timeouts", count);
+            closeAsyncQuietly(toClose);
+        }
+
+        void reset(StatefulRedisConnection<String, String> failed, String reason) {
+            StatefulRedisConnection<String, String> toClose;
+            synchronized (stateLock) {
+                if (closed || current != failed) {
+                    return;
+                }
+                current = null;
+                consecutiveTimeouts.set(0);
+                toClose = failed;
+            }
+            log.warn("Resetting Redis connection after {}", reason);
+            closeAsyncQuietly(toClose);
+        }
+
+        @Override
+        public void close() {
+            StatefulRedisConnection<String, String> toClose;
+            synchronized (stateLock) {
+                closed = true;
+                toClose = current;
+                current = null;
+                consecutiveTimeouts.set(0);
+            }
+            if (toClose != null) {
+                toClose.close();
+            }
+        }
+
+        private static void closeAsyncQuietly(StatefulRedisConnection<String, String> connection) {
+            try {
+                CompletableFuture<Void> closing = connection.closeAsync();
+                if (closing != null) {
+                    closing.whenComplete((ignored, error) -> {
+                        if (error != null) {
+                            log.debug("Closing reset Redis connection failed", error);
+                        }
+                    });
+                }
+            } catch (RuntimeException e) {
+                log.debug("Closing reset Redis connection failed", e);
+            }
+        }
+    }
+
     /** The targets of the calls: by the key's slot, and where a redirect points. */
     private interface Targets {
         Target of(String key);
 
         Target redirected(Redirect redirect);
 
-        default void onConnectionFailure() {
+        default void onSuccess(Target target) {
+        }
+
+        default void onReadOnly(Target target) {
+        }
+
+        default void onTimeout(Target target) {
+        }
+
+        default void onConnectionFailure(Target target) {
         }
 
         static Targets fixed(Target target) {

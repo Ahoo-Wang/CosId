@@ -17,8 +17,10 @@ import me.ahoo.cosid.store.Store;
 import me.ahoo.cosid.store.StoreConfig;
 import me.ahoo.cosid.store.StoreProvider;
 
+import io.lettuce.core.ClientOptions;
 import io.lettuce.core.RedisClient;
 import io.lettuce.core.RedisURI;
+import io.lettuce.core.SocketOptions;
 import io.lettuce.core.api.StatefulConnection;
 import io.lettuce.core.api.StatefulRedisConnection;
 import io.lettuce.core.cluster.ClusterClientOptions;
@@ -26,9 +28,12 @@ import io.lettuce.core.cluster.ClusterTopologyRefreshOptions;
 import io.lettuce.core.cluster.RedisClusterClient;
 import io.lettuce.core.cluster.api.StatefulRedisClusterConnection;
 import io.lettuce.core.codec.StringCodec;
+import io.lettuce.core.resource.EpollProvider;
+import io.lettuce.core.resource.IOUringProvider;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.time.Duration;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -60,6 +65,8 @@ import java.util.function.ToIntFunction;
  */
 public final class RedisStoreProvider implements StoreProvider {
     private static final Logger log = LoggerFactory.getLogger(RedisStoreProvider.class);
+    /** Floor for Linux {@code TCP_USER_TIMEOUT} so a single TCP retransmission never drops a healthy socket. */
+    static final long MIN_TCP_USER_TIMEOUT_MILLIS = 1_000L;
 
     /** The store type. */
     public static final String TYPE = "redis";
@@ -122,28 +129,64 @@ public final class RedisStoreProvider implements StoreProvider {
                 .enableAllAdaptiveRefreshTriggers()
                 .build();
             own.setOptions(ClusterClientOptions.builder()
+                .socketOptions(socketOptions(config.timeout()))
                 .topologyRefreshOptions(topologyRefresh)
                 .build());
             return cluster(own, config, wait, sweepBatch, own::shutdown);
         }
         RedisClient own = RedisClient.create(redisUri);
+        own.setOptions(ClientOptions.builder()
+            .socketOptions(socketOptions(config.timeout()))
+            .build());
         return standalone(own, config, wait, sweepBatch, own::shutdown);
     }
 
+    static SocketOptions socketOptions(Duration timeout) {
+        return socketOptions(timeout, isTcpUserTimeoutSupported());
+    }
+
+    static SocketOptions socketOptions(Duration timeout, boolean tcpUserTimeoutSupported) {
+        SocketOptions.Builder builder = SocketOptions.builder();
+        if (tcpUserTimeoutSupported) {
+            builder.tcpUserTimeout(SocketOptions.TcpUserTimeoutOptions.builder()
+                .enable()
+                .tcpUserTimeout(tcpUserTimeout(timeout))
+                .build());
+        }
+        return builder.build();
+    }
+
+    static boolean isTcpUserTimeoutSupported() {
+        return EpollProvider.isAvailable() || IOUringProvider.isAvailable();
+    }
+
+    static Duration tcpUserTimeout(Duration timeout) {
+        long millis = Math.min(Integer.MAX_VALUE, Math.max(MIN_TCP_USER_TIMEOUT_MILLIS, LettuceRedisScripts.waitMillis(timeout)));
+        return Duration.ofMillis(millis);
+    }
+
     private static Store standalone(RedisClient client, StoreConfig config, String wait, int sweepBatch, Runnable shutdown) {
-        return opened(config, () -> client.connect(StringCodec.UTF8), shutdown, connection -> LettuceRedisScripts.connectedReplicas(connection, config.timeout()),
-            (connection, replicas) -> LettuceRedisScripts.of(connection, config.timeout(), replicas), wait, sweepBatch);
+        Supplier<StatefulRedisConnection<String, String>> connect = () -> client.connect(StringCodec.UTF8);
+        return opened(config, connect, shutdown, connection -> LettuceRedisScripts.connectedReplicas(connection, config.timeout()),
+            (connection, replicas) -> {
+                LettuceRedisScripts.ManagedConnection managed = new LettuceRedisScripts.ManagedConnection(connection, connect, config.timeout(), replicas);
+                return new Opened(LettuceRedisScripts.of(managed, config.timeout(), replicas), managed);
+            }, wait, sweepBatch);
     }
 
     private static Store cluster(RedisClusterClient client, StoreConfig config, String wait, int sweepBatch, Runnable shutdown) {
         return opened(config, () -> client.connect(StringCodec.UTF8), shutdown, connection -> LettuceRedisScripts.fewestReplicas(connection, config.timeout()),
-            (connection, replicas) -> LettuceRedisScripts.of(connection, config.timeout(), replicas, client::refreshPartitions), wait, sweepBatch);
+            (connection, replicas) -> new Opened(LettuceRedisScripts.of(connection, config.timeout(), replicas, client::refreshPartitions), connection),
+            wait, sweepBatch);
+    }
+
+    private record Opened(RedisScripts scripts, AutoCloseable connection) {
     }
 
     /** A store on a connection of its own: closing the store closes it, then runs {@code shutdown} (of a client of its own). */
     private static <C extends StatefulConnection<String, String>> Store opened(StoreConfig config, Supplier<C> connect, Runnable shutdown,
                                                                                ToIntFunction<C> connectedReplicas,
-                                                                               BiFunction<C, Integer, RedisScripts> scripts, String wait, int sweepBatch) {
+                                                                               BiFunction<C, Integer, Opened> scripts, String wait, int sweepBatch) {
         C connection;
         try {
             connection = connect.get();
@@ -153,9 +196,10 @@ public final class RedisStoreProvider implements StoreProvider {
         }
         try {
             int replicas = resolved(config, wait, () -> connectedReplicas.applyAsInt(connection));
-            return new RedisStore(scripts.apply(connection, replicas), sweepBatch, () -> {
+            Opened opened = scripts.apply(connection, replicas);
+            return new RedisStore(opened.scripts(), sweepBatch, () -> {
                 try {
-                    connection.close();
+                    opened.connection().close();
                 } finally {
                     shutdown.run();
                 }

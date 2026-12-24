@@ -51,15 +51,19 @@ final class FakeRedis implements AutoCloseable {
     private final ServerSocket server;
     private final Set<Socket> clients = ConcurrentHashMap.newKeySet();
     private final List<Wait> waits = new ArrayList<>();
+    private final java.util.concurrent.atomic.AtomicInteger accepted = new java.util.concurrent.atomic.AtomicInteger();
     private Data primary = new Data();
     private Data replica = new Data();
     private boolean replicating = true;
+    private boolean readOnly;
+    private int hangScripts;
     /** What to run at the next command of a name, instead of answering it. */
     private final Map<String, Runnable> cuts = new HashMap<>();
     private String clusterNodes = "";
     private FakeRedis movedTo;
     private volatile CountDownLatch gate = new CountDownLatch(0);
     private volatile CountDownLatch knock = new CountDownLatch(0);
+    private volatile CountDownLatch stalled = new CountDownLatch(0);
 
     FakeRedis() {
         try {
@@ -71,6 +75,7 @@ final class FakeRedis implements AutoCloseable {
             try {
                 while (true) {
                     Socket client = server.accept();
+                    accepted.incrementAndGet();
                     clients.add(client);
                     knock.countDown();
                     Thread.ofVirtual().start(() -> serve(client));
@@ -83,6 +88,33 @@ final class FakeRedis implements AutoCloseable {
 
     String uri() {
         return "redis://127.0.0.1:" + server.getLocalPort();
+    }
+
+    int port() {
+        return server.getLocalPort();
+    }
+
+    int acceptedConnections() {
+        return accepted.get();
+    }
+
+    int openConnections() {
+        return clients.size();
+    }
+
+    /** When true, scripts fail with a {@code READONLY} reply without dropping the connection. */
+    synchronized void readOnly(boolean value) {
+        readOnly = value;
+    }
+
+    /** The next {@code count} script commands stall without answering until {@link #releaseStalled()} or disconnect. */
+    synchronized void hangScripts(int count) {
+        hangScripts = count;
+        stalled = new CountDownLatch(1);
+    }
+
+    void releaseStalled() {
+        stalled.countDown();
     }
 
     /** Whether the replica follows from now on; when it does, it has every write so far. */
@@ -168,6 +200,7 @@ final class FakeRedis implements AutoCloseable {
             throw new UncheckedIOException(e);
         } finally {
             release();
+            releaseStalled();
             cut();
         }
     }
@@ -194,6 +227,9 @@ final class FakeRedis implements AutoCloseable {
                     in.skipNBytes(2);
                 }
                 opened.await();
+                if (shouldHang(command)) {
+                    stalled.await();
+                }
                 String reply = reply(connection, command);
                 if (reply == null) {
                     cut();
@@ -250,7 +286,19 @@ final class FakeRedis implements AutoCloseable {
         };
     }
 
+    private synchronized boolean shouldHang(String[] command) {
+        String name = command[0].toUpperCase(Locale.ROOT);
+        if (hangScripts > 0 && ("EVALSHA".equals(name) || "EVAL".equals(name))) {
+            hangScripts--;
+            return true;
+        }
+        return false;
+    }
+
     private String script(Connection connection, String[] command) {
+        if (readOnly) {
+            return "-READONLY You can't write against a read only replica.\r\n";
+        }
         if (movedTo != null) {
             return "-MOVED 0 127.0.0.1:" + movedTo.server.getLocalPort() + "\r\n";
         }

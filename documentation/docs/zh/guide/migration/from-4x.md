@@ -285,7 +285,8 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
 
    也可以用只读的 `cosid-migration plan`（操作手册第 2 步）一次读出全部值，报告中每个号段都列出 4.x 的值。
 3. **（建议）手工封存**：把 4.x 的值原子地加上一个大数（例如 `2^40` = `1099511627776`），然后取 `last_max_id = 封存后的值 − 2^40`。
-   这样封存前的取段都被计入，遗漏的 4.x 实例此后取到的区间也远离 5.0；回滚时 4.x 从更大的值继续，同样不会重号；不封存的话，回滚前要多做一步（见[回滚](#回滚)）。
+   这样封存前的取段都被计入，遗漏的 4.x 实例此后取到的区间也远离 5.0；回滚时，4.x 对每个已封存的 key 从更大的值继续，同样不会重号；
+   不封存，或 5.0 在迁移后新建了 key，回滚前都要多做一步（见[回滚](#回滚)）。
 
    | 4.x 后端 | 封存（返回或读回封存后的值） |
    |---|---|
@@ -320,10 +321,29 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
 
 先停止该命名空间的所有 5.0 实例：回退时 4.x 与 5.0 同样不能同时运行。
 
-- **号段，已封存**（`apply` 没有带 `--no-seal-source`，或做过手工封存）：可以直接重新启动 4.x。封存把每个 4.x 的值调高了封存间隔
-  （2^40），只要 5.0 在这个 key 上预留的号少于 2^40，4.x 就会在 5.0 发出的一切之上继续。
+- **号段，已封存——仅限既有 key**（`apply` 没有带 `--no-seal-source`，或做过手工封存）：`apply` 只封存运行时 4.x 存储中**已经存在**的 key
+  （记录在 `apply-result.json` 中）。这些 key 可以直接让 4.x 沿用：封存把它们各自调高了封存间隔（2^40），只要 5.0 在该 key 上预留的号少于 2^40，
+  4.x 就会在 5.0 发出的一切之上继续。**封存不保护 `apply` 之后由 5.0 新建的 key**（见下一条）。
+- **迁移后 5.0 新建的号段 key（无论是否封存）**：如果 5.0 在迁移后新开了任何号段 key——例如周期（分组）号段在 5.0 运行期间进入的新的一天、
+  新的月份或新年，或者迁移时 4.x 存储中尚不存在的普通号段（如 `--allow-new` 放行的或后来新增的号段）——**不能直接启动 4.x**。
+  这些 key 在 4.x 存储中并不存在，因此从未被 `apply` 封存；直接启动 4.x 时，4.x 会按配置的 offset（默认 `0`）自动初始化缺失的计数器，
+  并重新发出 5.0 在该周期或该号段里已经发过的 ID。由于 `config` 保留了 4.x 的分组文本格式，重发的字符串 ID 会直接冲突。
+
+  启动 4.x 之前，检查 5.0 存储中该命名空间下所有未在 4.x 封存过的 range key（JDBC/MongoDB 的 `cosid_range`、Redis 的 `cosid:{<ns>/*}`、
+  ZooKeeper 的 `/cosid/range/<ns>/…`，见[存储后端](../backends/index.md)），读出其 5.0 的 `next` 值，并在 4.x 存储中把对应的 4.x 计数器初始化为
+  **不小于 `next`**（或 `next + sealGap`，例如 `next + 1099511627776`）：
+
+  | 4.x 后端 | 初始化缺失的 4.x 计数器（`<next>` ≥ 5.0 的 `next`，或 `next + sealGap`） |
+  |---|---|
+  | JDBC | `insert into cosid (name, last_max_id, last_fetch_time) values ('shop.order@20261225', <next>, 0);` |
+  | Redis | `SET "cosid:{shop.order@20261225}.adder" <next>` |
+  | MongoDB | `db.cosid.insertOne({_id: "shop.order@20261225", lastMaxId: NumberLong("<next>"), lastFetchTime: NumberLong("0")})` |
+  | ZooKeeper | 没有可用的 shell 命令：在所有 4.x 与 5.0 实例都停止时，用 ZooKeeper 客户端（Curator `create().creatingParentsIfNeeded().forPath(...)`）创建节点 `/cosid/shop.order@20261225` 并写入 8 字节大端值 |
+
+  key 名按 4.x 的写法：普通号段为 `{ns}.{name}`（share 为 `{ns}.__share__`，使用过 `--rename` 时取 4.x 原名，独立命名空间的号段取其 4.x 命名空间）；
+  周期号段为 `{ns}.{name}@{groupKey}`，其中 `{groupKey}` 按 **4.x 的 `group.pattern`** 格式化（例如 `yyyyMMdd` 为 `20261225`，4.x 用 `yyMMdd` 则为 `261225`）。
 - **号段，未封存**（`apply --no-seal-source`，或手工迁移时跳过了第 3 步）：**不能直接启动 4.x**。4.x 会从它的 `last_max_id`
-  继续取段，而 5.0 已经从 `last_max_id + 1` 起发过号：4.x 会再发一遍这些号。启动 4.x 之前，先把每个 4.x 的值推进到 5.0 在这个
+  继续取段，而 5.0 已经从 `last_max_id + 1` 起发过号：4.x 会再发一遍这些号。启动 4.x 之前，先把每个已迁移的 4.x 值推进到 5.0 在这个
   key 上预留过的一切之上，例如现在补加一次封存间隔，命令与[手工封存](#普通号段)相同：
 
   | 4.x 后端 | 调高 4.x 的值 |
@@ -333,8 +353,8 @@ java -jar cosid-migration.jar purge --to jdbc:… --namespace shop --before 2025
   | MongoDB | `db.cosid.updateOne({_id: "shop.order"}, {$inc: {lastMaxId: NumberLong("1099511627776")}})` |
   | ZooKeeper | 没有可用的 shell 命令：在所有 4.x 与 5.0 实例都停止时，用 ZooKeeper 客户端（Curator `setData`）写入节点 `/cosid/shop.order` 的 8 字节大端值 |
 
-  只要 5.0 在这个 key 上预留的号少于 2^40，加 2^40 就够了；否则把 4.x 的值设为不小于 5.0 预留过的最大值。每个迁移过的 key 都要做，
-  包括 share（`{ns}.__share__`）和各周期 key。
+  只要 5.0 在这个 key 上预留的号少于 2^40，加 2^40 就够了；否则把 4.x 的值设为不小于 5.0 预留过的最大值（或 5.0 的 `next`）。每个已迁移的 key 都要做，
+  包括 share（`{ns}.__share__`）和已迁移的周期 key；迁移后 5.0 新建的 key 仍须按上一条初始化。
 - **时间型 ID**：等最后一个 5.0 ceiling 过去（租约 `ttl` 加 `tolerance`，默认 31s）之后再重新启动 4.x。
 - **CosIdGenerator 的 friendly 文本**，且 5.0 使用的时区不是 4.x 写文本所用的时区时（固定偏移，或者用 `--zone` 取了其他服务器的时区）：启动 4.x 之前，把每台 4.x 服务器的
   `cosid.generator.zone-id` 设为 5.0 使用的那一个（YAML 中写 `"+02:00"`，`.properties` 中不加引号）。仍用原时区时，只要该时区当前的偏移更小（多数时区的冬季，相差一小时；更靠西的服务器，相差数小时），

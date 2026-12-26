@@ -597,7 +597,7 @@ jobs:
     timeout-minutes: 20
     services:
       redis:
-        image: redis:8.10-alpine
+        image: redis:8.12-alpine
         ports:
           - 6379:6379
     env:
@@ -684,7 +684,7 @@ jobs:
         include: ${{ fromJSON(needs.changes.outputs.spring-matrix) }}
     services:
       redis:
-        image: redis:8.10-alpine
+        image: redis:8.12-alpine
         ports:
           - 6379:6379
     env:
@@ -747,7 +747,7 @@ jobs:
     timeout-minutes: 20
     services:
       redis:
-        image: redis:8.10-alpine
+        image: redis:8.12-alpine
         ports:
           - 6379:6379
       mongo:

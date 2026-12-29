@@ -59,7 +59,7 @@ jobs:
     # every other store runs on Testcontainers or in process, as in a local build.
     services:
       redis:
-        image: redis:8.10-alpine
+        image: redis:8.12-alpine
         ports:
           - 6379:6379
     env:

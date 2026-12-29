@@ -1,6 +1,9 @@
 # CosId Roadmap
 
-> The 5.0 redesign has its own design documents and roadmap: [architecture/README.md](architecture/README.md), [architecture/roadmap.md](architecture/roadmap.md).
+> [!WARNING]
+> **Historical 3.x / 4.x archive.** The `main` branch is now **CosId 5.x** (clean-room 5.0 rewrite); 4.x maintenance lives on branch `4.x`.
+> For the CosId 5.x design and roadmap, see [`docs/architecture/roadmap.md`](architecture/roadmap.md) and [`docs/architecture/README.md`](architecture/README.md).
+> Upgrading from 4.x to 5.x: see the [4.x → 5.0 migration guide](../documentation/docs/en/guide/migration/from-4x.md).
 
 This roadmap follows the architecture review of October 2026. Each item links to the pull request that delivered it.
 

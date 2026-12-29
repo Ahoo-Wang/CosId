@@ -1,359 +1,330 @@
 # cosid-migration
 
 The offline 4.x → 5.0 migration tool ([09-migration.md](../docs/architecture/09-migration.md)), the only bridge
-between the two versions (D1). An executable fat jar, not published as a library:
+between the two versions (D1). It is an executable fat jar, not published as a library:
 
 ```bash
 ./gradlew :migration:shadowJar          # migration/build/libs/cosid-migration.jar, Java 21
 java -jar cosid-migration.jar --help
 ```
 
-It reads the 4.x formats itself (read-only, except for sealing) and writes the 5.0 schemas of `store/*` through a narrow
-admin path of its own: it only ever raises `next` and `next_floor` (`max(current, planned)`), so every command can run
-again. Source and target can be different store types (Redis → JDBC and so on).
+It reads the 4.x store formats directly (read-only except for sealing) and writes the 5.0 `store/*` schemas through a
+narrow admin path that only ever raises `next` and `next_floor` (`max(current, planned)`), so every command is
+idempotent. Source and target may use different store types (for example Redis → JDBC or MongoDB → ZooKeeper).
 
-The one hard constraint: **ids issued after the migration never collide with ids 4.x issued** (09 §1):
+The single hard invariant: **IDs issued after migration never collide with IDs 4.x issued** (09 §1):
 
-| # | Constraint | How |
+| # | Constraint | Mechanism |
 |---|---|---|
-| M1 | segments: 5.0's first range is past everything 4.x reserved | `next = lastMaxId + 1 + gap` per key |
-| M2 | time-based ids: 5.0's first timestamp is after every 4.x timestamp | every slot of the namespace gets `next_floor = W` |
-| M3 | 5.0 and 4.x time-based ids do not meet in one column | 4.x layouts and epochs are kept (D16); `plan` validates others |
+| M1 | Segments: 5.0's first range lies past everything 4.x reserved | `next = lastMaxId + 1 + gap` per key |
+| M2 | Time-based IDs: 5.0's first timestamp lies after every 4.x timestamp | Every slot in the namespace gets `next_floor = W` |
+| M3 | 5.0 and 4.x time-based IDs never overlap in the same column | 4.x layouts and epochs are preserved (D16); `plan` and `apply` validate custom layouts |
 
-`W = max(T_apply, T4 + 1s) + sourceSkew`: `T_apply` is the target store's clock when `apply` writes, `T4` the largest
-timestamp of the 4.x machine records, `sourceSkew` (10s) the clock skew 4.x allowed.
+`W = max(T_apply, T4 + 1s) + sourceSkew`, where `T_apply` is the latest store clock across source and target when
+`apply` writes, `T4` is the largest timestamp in 4.x machine records, and `sourceSkew` (`10s` default) is the clock
+skew 4.x allowed.
 
-## Operator runbook (运维手册)
+## Operator runbook
 
-1. **Stop every 4.x instance of the namespace**, including segment-only services and Manual / StatefulSet instances,
-   which leave no machine record behind. 4.x and 5.0 never share a namespace.
-2. **Plan** (read-only on both stores) with the 4.x configuration, so that layouts (M3), group patterns and the share are
-   known:
+1. **Stop every 4.x instance of the namespace**, including segment-only services and Manual / StatefulSet instances that
+   leave no machine records behind. 4.x and 5.0 never share a namespace.
+2. **Plan** (read-only on both stores) with `--layout-config` so layouts (M3), group patterns, separate machine stores,
+   and the `__share__` segment are known:
    ```bash
    java -jar cosid-migration.jar plan --from redis://redis-4x:6379 --to jdbc:mysql://db/cosid --to-option user=cosid \
      --namespace shop --layout-config application.yaml
    ```
-   Read the report: every key with its new key and value, `NOT MIGRATED` keys and why, the W estimate, the layout checks
-   and the warnings. Fix what it asks for (`--rename`, `--group-pattern`, `--slot-bits`, `--tolerance`) and plan again.
-   A file with documents for some Spring profiles needs `--profile`, here and on `apply` and `config`:
-   [profiles](#profiles).
-   A segment in a namespace of its own needs a decision before `apply`:
-   [a counter several services share](#a-segment-counter-several-services-share).
-   Passwords: `--from-option password=...` / `--to-option password=...` or `COSID_MIGRATION_FROM_PASSWORD` /
-   `COSID_MIGRATION_TO_PASSWORD`, on every command; they are never written to `plan.json`.
+   Review the report: mapped keys, `NOT MIGRATED` keys and reasons, the `W` estimate, layout checks, and warnings. Fix
+   any flagged issues (`--rename`, `--group-pattern`, `--group-locale`, `--slot-bits`, `--tolerance`) and re-run `plan`.
+   - Files with Spring profile documents need `--profile` on `plan`, `apply`, and `config` (see [Profiles](#profiles)).
+   - Segments in a 4.x namespace of their own require a decision before `apply` (see
+     [A segment counter several services share](#a-segment-counter-several-services-share)).
+   - Passwords go in `--from-option password=...` / `--to-option password=...` (and `--machine-from-option` /
+     `--machine-to-option`) or in environment variables `COSID_MIGRATION_FROM_PASSWORD`, `COSID_MIGRATION_TO_PASSWORD`,
+     `COSID_MIGRATION_MACHINE_FROM_PASSWORD`, `COSID_MIGRATION_MACHINE_TO_PASSWORD` on every command; secrets are never
+     written to `plan.json`.
 3. **Apply**:
    ```bash
    java -jar cosid-migration.jar apply --plan plan.json --confirm-stopped --layout-config application.yaml
    ```
-   It watches the 4.x store for `--observe` (2 minutes) and aborts if anything moved: a 4.x instance still runs. It then
-   seals each 4.x segment (`+ 2^40`), raises the 5.0 keys, and prepares the slots with `next_floor = W`. If it stops half
-   way (a crash, a timeout), run it again: each seal is recorded in a sibling `.seals.json` checkpoint so the rerun skips
-   only segments it already sealed, and the target only ever rises.
-4. **Verify**: `java -jar cosid-migration.jar verify --plan plan.json --result apply-result.json` (exit code 1 on a
-   problem). It reads both stores again and checks M1–M3, and that no 4.x segment or machine record moved after the
-   migration; it stays valid after 5.0 started.
+   `apply` watches the 4.x store for `--observe` (`2m` default) and aborts if anything changes (meaning a 4.x instance
+   is still running). It then seals each 4.x segment (`+ 2^40` by default), raises each 5.0 range key, and prepares the
+   5.0 slots with `next_floor = W`. If interrupted mid-run, run it again: each completed seal is recorded atomically in
+   a sibling `<result>.seals.json` checkpoint (tied to `planSha256` and `namespace`) so reruns skip only segments that
+   were already sealed, and target values only ever increase.
+4. **Verify**:
+   ```bash
+   java -jar cosid-migration.jar verify --plan plan.json --result apply-result.json
+   ```
+   Re-reads both stores, verifies M1–M3, verifies no 4.x segment or machine record advanced after the seal, and checks
+   that no unmigrated 4.x key appeared after `apply`. Exit code `1` reports any problem; remains valid after 5.0 starts.
 5. **Convert the configuration**:
    ```bash
-   java -jar cosid-migration.jar config --input application.yaml --result apply-result.json --output application-5.yaml --zone Asia/Shanghai
+   java -jar cosid-migration.jar config --input application.yaml --result apply-result.json \
+     --output application-5.yaml --zone Asia/Shanghai
    ```
-   Everything it could not convert as is sits as comments at the top of the output: review them. A static slot gets
-   `not-before: W`. `--zone` is the time zone the 4.x servers ran in, for what the configuration names no zone for: grouped
-   segments, friendly text. By default it is the zone of the machine `config` runs on, which the report says.
-6. **Start 5.0.** The first time-based id waits until the clock passes W, at most about `sourceSkew`.
-7. Later, as an offline maintenance step **with every 5.0 instance stopped** (a store must never see a key's node
-   deleted while it uses the key), physically remove sealed period keys of past periods (D23):
-   `java -jar cosid-migration.jar purge --to jdbc:... --namespace shop --before 20250101 --dry-run`, then with
-   `--confirm-stopped` instead of `--dry-run`.
+   Review every comment at the top of the generated YAML. Static slots receive `not-before: W`. `--zone` specifies the
+   time zone the 4.x servers ran in for settings with no explicit zone (grouped segments, friendly text); it defaults to
+   this machine's zone and is printed in the report.
+6. **Start 5.0.** The first time-based ID waits until the clock passes `W` (at most about `sourceSkew`).
+7. **Later (offline maintenance, every 5.0 instance stopped):** physically delete sealed keys of past periods (D23; a
+   running store must never see a live key's node or row deleted):
+   ```bash
+   java -jar cosid-migration.jar purge --to jdbc:... --namespace shop --before 20250101 --dry-run
+   java -jar cosid-migration.jar purge --to jdbc:... --namespace shop --before 20250101 --confirm-stopped
+   ```
+   `purge` matches only sealed period keys of the same period length as `--before` (`yyyy`, `yyyyMM`, or `yyyyMMdd`)
+   strictly earlier than `--before`; unsealed keys are kept and reported. Without `--dry-run`, `purge` aborts if
+   `--confirm-stopped` is omitted or if the 5.0 namespace still has live slot leases.
 
-**Rollback** to 4.x, after stopping every 5.0 instance:
+### Rollback
 
-- **Sealed segments (existing keys only)**: `apply` seals only the 4.x keys that existed in the 4.x store when it ran
-  (recorded in `apply-result.json`). Those sealed keys are safe as-is while 5.0 reserved fewer than `2^40` ids on each,
-  because the seal moved their 4.x values `2^40` up.
-- **New segment keys opened by 5.0 after `apply` (sealed or not)**: **sealing does not protect keys that did not exist
+Stop every 5.0 instance of the namespace first:
+
+- **Sealed segments (existing keys only):** `apply` seals only the 4.x keys that existed in the 4.x store when it ran
+  (recorded in `apply-result.json`). Those sealed keys are safe to reuse in 4.x as-is while 5.0 reserved fewer than
+  `2^40` IDs on each, because sealing moved their 4.x values up by `2^40`.
+- **New segment keys opened by 5.0 after `apply` (sealed or not):** **sealing does not protect keys that did not exist
   in the 4.x store at `apply` time** — such as new periods opened by a periodic segment while 5.0 ran (a new day, month,
   or year), or newly created plain segments (`--allow-new`). Starting 4.x as-is auto-initializes each missing counter at
-  its configured offset (`0` by default) and reissues ids 5.0 already issued (with `config` keeping the 4.x grouped text
-  format, the string ids collide directly). Before starting 4.x, initialize each matching 4.x counter (formatting periodic
-  keys as `{ns}.{name}@{groupKey}` with the 4.x `group.pattern`) to at least the 5.0 `next` value (or `next + sealGap`):
+  its configured offset (`0` by default) and reissues IDs 5.0 already issued (since `config` preserves the 4.x grouped
+  text format, string IDs collide directly). Before starting 4.x, initialize each matching 4.x counter (formatting
+  periodic keys as `{ns}.{name}@{groupKey}` with the 4.x `group.pattern`) to at least the 5.0 `next` value (or
+  `next + sealGap`):
   - JDBC: `insert into cosid (name, last_max_id, last_fetch_time) values ('shop.order@20261225', <next>, 0);`
   - Redis: `SET "cosid:{shop.order@20261225}.adder" <next>`
   - MongoDB: `db.cosid.insertOne({_id: "shop.order@20261225", lastMaxId: NumberLong("<next>"), lastFetchTime: NumberLong("0")})`
-  - ZooKeeper: create `/cosid/shop.order@20261225` with the 8-byte big-endian value via a ZooKeeper client (Curator `create().creatingParentsIfNeeded().forPath(...)`) while every 4.x and 5.0 instance is stopped.
-- **Unsealed segments (`--no-seal-source`)**: **4.x would issue again what 5.0 issued from `lastMaxId + 1`**. Before
-  starting 4.x, move each migrated 4.x value above everything 5.0 reserved on the key (add the seal gap by hand; the
-  per-backend commands are in the migration guide, "Rollback"), and initialize any new 5.0 keys as above.
-- **Time-based ids**: wait until the last 5.0 ceiling has passed (the lease `ttl` plus `tolerance`, 31s by default)
-  before starting 4.x again.
-- **Friendly `CosIdGenerator` zone**: where a friendly CosIdGenerator ran in 5.0 in another zone than 4.x wrote in, a
-  fixed offset as `config` writes it or the zone of other servers (`--zone`), set `cosid.generator.zone-id` of every 4.x
-  server to that one too (`"+02:00"` in YAML, without the quotes in `.properties`): in its own zone 4.x is behind the
-  texts 5.0 wrote whenever that zone is at a smaller offset (by an hour in winter, for most; by hours for servers further
-  west), and would write them again. Or wait that difference in addition.
+  - ZooKeeper: create `/cosid/shop.order@20261225` with the 8-byte big-endian value via a ZooKeeper client (Curator
+    `create().creatingParentsIfNeeded().forPath(...)`) while every 4.x and 5.0 instance is stopped.
+- **Unsealed segments (`--no-seal-source`):** **4.x would reissue what 5.0 issued from `lastMaxId + 1`**. Before
+  starting 4.x, advance every migrated 4.x counter above everything 5.0 reserved on that key (for example add `2^40` by
+  hand; see the migration guide's "Rollback" section for per-backend commands), and initialize any new 5.0 keys as above.
+- **Time-based IDs:** wait until the last 5.0 ceiling has passed (lease `ttl + tolerance`, `31s` by default) before
+  starting 4.x again.
+- **Friendly `CosIdGenerator` zone:** if 5.0 ran in a different zone than 4.x wrote in (a fixed offset written by
+  `config` or another server's zone via `--zone`), set `cosid.generator.zone-id` on every 4.x server to that same zone
+  (`"+02:00"` quoted in YAML, unquoted in `.properties`), or wait the offset difference in addition to the ceiling;
+  otherwise 4.x falls behind 5.0's texts whenever its zone has a smaller offset (e.g., winter or western servers) and
+  repeats IDs.
 
-**A forgotten 4.x instance** after `apply --observe 0`: the seal keeps its new ranges `2^40` above 5.0's, and `verify`
-reports the segment as grown. It cannot keep its time-based ids apart, which is what the quiet period is for.
+**A forgotten 4.x instance** after `apply --observe 0`: sealing keeps its new ranges `2^40` above 5.0's, and `verify`
+flags the segment as grown. Sealing cannot protect time-based IDs or new period keys created after the second snapshot,
+which is why stopping all 4.x instances and keeping the quiet period on remain mandatory.
 
 ## Stores
 
 | Location | 4.x data read | 5.0 data written |
 |---|---|---|
-| `jdbc:<url>`, options `user`, `password` | `cosid(name = '{ns}.{name}', last_max_id)`, `cosid_machine` (`segmentTable` / `machineTable` options rename them) | `cosid_range`, `cosid_slot`, `cosid_namespace` (`rangeTable` / `slotTable` / `namespaceTable`; `initSchema=true` creates them; `dialect` overrides the detection) |
-| `redis://` / `rediss://`, option `cluster=true` | `cosid:{ns.name}.adder`; `cosid:{ns}:itc_idx`, `:revert`, `:adder`, `:stable`, `:lease` | `cosid:{key}` and `cosid:{key}:sealed`; `cosid:{ns}:meta`, `:slot`, `:free` (rows encoded by store/redis `slot-row.lua`) |
-| `mongodb://`, option `database` (`cosid_db`) | `cosid {_id: '{ns}.{name}', lastMaxId}`, `cosid_machine` | `cosid_range`, `cosid_namespace`, `cosid_slot` (+ its indexes) |
-| `zookeeper://host:port[/chroot]` | `/cosid/{ns}.{name}` (8-byte counter), `/cosid/{ns}/__itc_idx`, `__revert`, `__counter`, `__stable` | `/cosid/range/{key}`, `/cosid/slot/{ns}` and its slot nodes |
+| `jdbc:<url>`, options `user`/`username`, `password` | `cosid(name = '{ns}.{name}', last_max_id)`, `cosid_machine` (`segmentTable`, `machineTable`) | `cosid_range`, `cosid_slot`, `cosid_namespace` (`rangeTable`, `slotTable`, `namespaceTable`, `initSchema=true`, `dialect`) |
+| `redis://` / `rediss://`, options `user`/`username`, `password`, `cluster=true` | `cosid:{ns.name}.adder`; `cosid:{ns}:itc_idx`, `:revert`, `:adder`, `:stable`, `:lease` | `cosid:{key}`, `cosid:{key}:sealed`; `cosid:{ns}:meta`, `:slot`, `:free`, `:live` (`slot-row.lua` format) |
+| `mongodb://` / `mongodb+srv://`, options `user`/`username`, `password`, `database` (`cosid_db`), `authSource` | `cosid {_id: '{ns}.{name}', lastMaxId}`, `cosid_machine` | `cosid_range`, `cosid_namespace`, `cosid_slot` (+ indexes) |
+| `zookeeper://host:port[,host:port][/chroot]` | `/cosid/{ns}.{name}` (8-byte big-endian counter), `/cosid/{ns}/__itc_idx`, `__revert`, `__counter`, `__stable` | `/cosid/range/{key}`, `/cosid/slot/{ns}` and slot nodes |
 
-The options are checked as the 5.0 stores check theirs: case, `-` and `_` do not count (`range-table` is `rangeTable`),
-and any key the side does not read is refused, so a misspelt table name cannot leave the data in the default table.
+Store options are validated with the same rules as 5.0 stores: case, `-`, and `_` are ignored (`range-table` equals
+`rangeTable`), and unknown options are refused so a misspelled table or database name cannot silently target defaults.
 
-Redis writes (the 4.x seal, the 5.0 raise, the slot preparation) wait for a replica: when the written node has a
-connected replica, each write is followed by `WAIT 1`, and the step stops with an error if no replica acknowledges
-within 5 s, since a failover would lose the write. It also stops when the connection is lost during the write or its
-`WAIT`: `WAIT` counts the writes of its own connection only, so what it answers after a reconnect says nothing. Check the
-replication and run the step again: a raise and a slot preparation are made again, and a seal is added once more, so each
-seal that a failed run had made moves the first 5.0 id of its segment up by the seal gap. A node without replicas is not
-waited for. In a cluster the write and its `WAIT` go over the connection to the primary of the key's slot.
+**Redis replicated writes (`WAIT 1`):** when the written primary has connected replicas (`connected_slaves > 0`), every
+write (4.x seal, 5.0 raise, slot preparation) runs on the connection to that key's primary (including slot-primary
+routing in Redis Cluster) followed by `WAIT 1` with a `5s` timeout. If no replica acknowledges within `5s`, or if the
+physical connection drops during the write or `WAIT` (since `WAIT` only tracks writes on its own connection), the step
+aborts. Verify Redis replication and rerun `apply`: raises and slot preparations are idempotent, and a failed seal is
+retried (moving that segment's first 5.0 ID up by one more seal gap if the earlier write succeeded). Primaries with no
+connected replicas are not waited on.
 
-Key mapping (09 §4.1): `{ns}.{name}` → `{ns}/{name}`; grouped `{ns}.{name}@{groupKey}` → `{ns}/{name}/{period}`, every
-period, past ones included. A group key must be a 5.0 preset (`yyyy`, `yyyyMM`, `yyyyMMdd`) of a year from 2013 to 2099
-(`2612` is December 2026 in `yyMM`, not the year 2612; no `yyMM`, `yyMMdd` or `yyMMddHH` key reads as a preset of those
-years), or its 4.x pattern is named (`group.pattern` of `--layout-config`, or `--group-pattern name=yyyy-MM-dd`), whatever
-the year, and the key is reformatted to the preset of the granularity it holds (quoted text such as `yyyy'-period'` is no field). 4.x formatted the text of a pattern, such as
-`MMM`, in its JVM's default format locale: name it with `--group-locale fr-FR` (the root locale by default); plan records
-it, and apply reads the keys in it too. The 4.x share `__share__` becomes `default` (`segment-share` when the 4.x snowflake share is also
-enabled; `--rename` overrides). 5.0 generator names cannot contain `/`. Keys that do not map are listed, never migrated.
+**Key mapping (09 §4.1):** `{ns}.{name}` → `{ns}/{name}`; grouped `{ns}.{name}@{groupKey}` → `{ns}/{name}/{period}`,
+migrating every period including past ones. Without a pattern, only 5.0 presets (`yyyy`, `yyyyMM`, `yyyyMMdd`) with
+years in `2013`–`2099` are recognized (`2612` is `yyMM` December 2026, not year 2612; no `yyMM`, `yyMMdd`, or `yyMMddHH`
+key collides with those years). With a pattern (`group.pattern` in `--layout-config` or `--group-pattern`), any year is
+accepted and reformatted to the preset of its granularity (quoted literals like `yyyy'-period'` are not date fields).
+For patterns with locale-sensitive text such as `MMM`, pass `--group-locale` (e.g. `fr-FR`, matching the 4.x JVM's
+default format locale; defaults to `Locale.ROOT` and is saved in `plan.json` for `apply`). `__share__` maps to
+`default` (or `segment-share` when the 4.x snowflake share is also enabled; `--rename` overrides). Names containing `/`
+cannot map and are listed as `NOT MIGRATED`.
 
 ## `plan.json`
 
 | Field | Meaning |
 |---|---|
 | `format` | `cosid-migration-plan/1` |
-| `createdAt` | ISO-8601 |
-| `namespace` | the namespace, the same in 4.x and 5.0 |
-| `source`, `target` | `{type, url, options}` without passwords |
-| `slots` | `{bits, limit, toleranceMillis}` the 5.0 namespace gets: `--slot-bits` (the 4.x `machine-bit`, 10 by default), `--tolerance` (1s) |
+| `createdAt` | ISO-8601 timestamp |
+| `namespace` | Namespace (identical in 4.x and 5.0) |
+| `source`, `target` | `{type, url, options}` with passwords redacted |
+| `machineSource`, `machineTarget` | Separate 4.x machine store / 5.0 slot store (`--machine-from`, `--machine-to`), redacted; `null` when shared with `source` / `target` |
+| `extraNamespaces` | 4.x namespaces other than `namespace` referenced by definitions, mapped to 4.x segment names |
+| `slots` | `{bits, limit, toleranceMillis, slotOffset}` (`--slot-bits` defaults to 4.x `machine-bit` / 10; `--tolerance` `1s`; `--slot-offset` `0` except rolling shared namespaces) |
 | `renames` | 4.x name → 5.0 generator name |
 | `groupPatterns` | 5.0 generator → 4.x group key pattern |
-| `segments[]` | `{sourceName, generator, period, targetKey, lastMaxId, next, targetNext}`: `next = lastMaxId + 1` before `--gap`; `targetNext` what the target already has |
-| `unrecognized[]` | keys not migrated, with the reason |
-| `machines` | `{records, maxTimestamp (T4), targetNow, sourceSkewMillis, estimatedW}` |
-| `layouts[]` | `{generator, source, target, ok, reason}`, M3 per time-based generator |
-| `warnings[]` | everything else to read |
-| `shared` | the plan of a namespace of its own itself (the shared `cosid.generator.namespace`, a snowflake's): `{maxMachineId, recommendedOffset, nodeBits, rolling, legacyCap, headroom, guaranteed}` |
-| `generatorNamespace`, `machineNamespaces` | the namespaces of their own of the service's generators as the target records them, `{namespace, limit, toleranceMillis, slotOffset}`, `machineNamespaces` by 5.0 machine name (`generatorNamespace` is its `generator`; a plan of 5.0.0-rc.1 has that one only) |
+| `segments[]` | `{sourceNamespace, sourceName, generator, period, targetKey, lastMaxId, next, targetNext}` (`next = lastMaxId + 1` before `--gap`; `targetNext` existing target value) |
+| `unrecognized[]` | Unmapped keys with reasons |
+| `machines` | `{records, maxTimestamp (T4), targetNow, sourceSkewMillis, estimatedW, maxMachineId}` |
+| `layouts[]` | `{generator, source, target, ok, reason}` (M3 check per time-based generator) |
+| `warnings[]` | Operator warnings and config-document notes |
+| `shared` | Present when planning a standalone shared machine namespace: `{maxMachineId, recommendedOffset, nodeBits, rolling, legacyCap, headroom, guaranteed}` |
+| `generatorNamespace`, `machineNamespaces` | Target metadata `{namespace, limit, toleranceMillis, slotOffset}` for the service's own-namespace time-based generators (`machineNamespaces` keyed by 5.0 machine name; `generatorNamespace` is its `generator` entry) |
+| `groupLocale` | BCP-47 language tag from `--group-locale`; `null` for `Locale.ROOT` |
 
 ## `apply-result.json`
 
 | Field | Meaning |
 |---|---|
 | `format` | `cosid-migration-result/1` |
-| `planSha256` | SHA-256 of the plan file applied; `verify` checks it |
-| `namespace`, `source`, `target` | as in the plan |
-| `appliedAt` | `T_apply`, the target store clock, epoch milliseconds |
-| `sourceMaxTimestamp` | T4 |
-| `sourceSkewMillis`, `gap`, `sealed`, `sealGap`, `observedMillis` | the apply options as they ran |
-| `w`, `notBefore` | W in epoch milliseconds and ISO-8601 (`cosid.machine.static.not-before`) |
-| `slots` | `{bits, limit, toleranceMillis}` |
-| `segments[]` | `{sourceName, targetKey, lastMaxId, next, targetNext, sealedAt}`: `lastMaxId` bounds what 4.x reserved before the seal, `next = lastMaxId + 1 + gap`, `targetNext` the target after the write, `sealedAt` the 4.x value after the seal |
-| `machineTarget` | where the slots went when not in `target` (`--machine-to`) |
-| `generatorNamespace`, `machineNamespaces` | as in the plan, as `apply` found them prepared: `config` writes `cosid.machines.<machine>` from them |
-| `confirmedExclusive[]` | the 4.x namespaces of `--confirm-exclusive`: `config` converts their segments on it; missing in results before 5.1.2, whose `apply` did not ask |
-| `layouts` | 5.0 generator → the 4.x layout that `apply`, or else `plan`, checked (M3): `config` warns about another one; missing in results before 5.1.2 |
-| `warnings[]` | everything else to read |
+| `planSha256` | SHA-256 of the applied `plan.json` (checked by `verify` and sibling `.seals.json`) |
+| `namespace`, `source`, `target`, `machineTarget` | As in the plan (redacted) |
+| `renames`, `allowedUnmigrated` | Plan renames and `--allow-unmigrated` keys |
+| `appliedAt` | `T_apply` (latest store clock across target, slot target, and source), epoch milliseconds |
+| `sourceMaxTimestamp` | `T4` |
+| `sourceSkewMillis`, `gap`, `sealed`, `sealGap`, `observedMillis` | Effective `apply` options and observed quiet-period duration |
+| `w`, `notBefore` | `W` in epoch milliseconds and ISO-8601 (`cosid.machine.static.not-before`) |
+| `slots` | `{bits, limit, toleranceMillis, slotOffset}` |
+| `segments[]` | `{sourceNamespace, sourceName, targetKey, lastMaxId, next, targetNext, sealedAt}` |
+| `shared` | Plan's `shared` metadata when preparing a shared namespace; `null` otherwise |
+| `generatorNamespace`, `machineNamespaces` | Prepared target metadata for own-namespace time-based generators, used by `config` to write `cosid.machines.<machine>` |
+| `confirmedExclusive[]` | 4.x segment namespaces confirmed via `--confirm-exclusive` (`null` in results before 5.1.2) |
+| `layouts` | 5.0 generator → 4.x layout string checked by `apply` (or `plan`); `config` warns on mismatches (`null` in results before 5.1.2) |
+| `warnings[]` | Operator warnings |
 
 ## Commands
 
 ```bash
 plan    --from <4.x> --to <5.0> --namespace <ns> [--output plan.json] [--layout-config <4.x yaml|properties>]
         [--machine-from <4.x machine store>] [--machine-to <5.0 slot store>]
-        [--target-config <5.0 yaml>] [--slot-bits 10] [--tolerance 1s] [--source-skew 10s]
+        [--target-config <5.0 yaml>] [--slot-bits 10] [--tolerance 1s] [--source-skew 10s] [--slot-offset <n>]
         [--rename old=new]... [--group-pattern generator=pattern]... [--group-locale tag] [--profile <name>]...
-        [--from-option k=v]... [--to-option k=v]...
+        [--from-option k=v]... [--to-option k=v]... [--machine-from-option k=v]... [--machine-to-option k=v]...
 apply   --plan plan.json --confirm-stopped [--observe 2m] [--gap 0] [--source-skew 10s] [--no-seal-source]
         [--seal-gap 1099511627776] [--result apply-result.json] [--layout-config ..] [--target-config ..]
-        [--allow-unmigrated <4.x key>]... [--confirm-exclusive <4.x namespace>]... [--profile <name>]... [options]
-verify  --plan plan.json --result apply-result.json [options]
-config  --input application.yaml --result apply-result.json --output application-5.yaml [--zone <zone>] [--allow-new <generator>]...
-        [--confirm-exclusive <4.x namespace>]... [--profile <name>]...
+        [--allow-unmigrated <4.x key>]... [--confirm-exclusive <4.x namespace>]... [--profile <name>]...
+        [--from-option k=v]... [--to-option k=v]... [--machine-from-option k=v]... [--machine-to-option k=v]...
+verify  --plan plan.json --result apply-result.json
+        [--from-option k=v]... [--to-option k=v]... [--machine-from-option k=v]... [--machine-to-option k=v]...
+config  --input application.yaml [--result apply-result.json] --output application-5.yaml [--zone <zone>]
+        [--allow-new <generator>]... [--confirm-exclusive <4.x namespace>]... [--profile <name>]...
 purge   --to <5.0> --namespace <ns> --before <period> (--confirm-stopped | --dry-run) [--to-option k=v]...
 ```
 
-Exit codes: 0 done, 1 a check failed or the command aborted, 2 a usage error.
+Exit codes: `0` success, `1` check failed or command aborted, `2` usage / argument error.
 
-What keeps a plausible configuration from issuing 4.x ids again (pre-RC review):
+### Safety guards
 
-- **Namespaces of their own.** A 4.x definition with `namespace: other` keeps its keys as `other.{name}` (and a snowflake
-  its machine id in `other`). With `--layout-config`, `plan` reads those namespaces too and maps `other.{name}` to
-  `{ns}/{name}`, the generator 5.0 gives it; a key `shop.v2.order` of namespace `shop.v2` is not taken for a segment
-  `v2.order` of `shop`. Without `--layout-config` a dotted segment name is reported. 5.0 counts such a segment for this
-  service alone, so `apply` and `config` refuse it without `--confirm-exclusive other`
+- **Namespaces of their own:** a 4.x definition with `namespace: other` stores keys as `other.{name}` (and a snowflake
+  distributes machine IDs in `other`). With `--layout-config`, `plan` reads those namespaces too and distinguishes
+  `shop.v2.order` of namespace `shop.v2` from a segment `v2.order` of `shop`. Because 5.0 counts segments in
+  `{cosid.namespace}/{name}` only, `apply` and `config` refuse own-namespace segments without `--confirm-exclusive other`
   ([below](#a-segment-counter-several-services-share)).
-- **A CosIdGenerator in a namespace of its own** (`cosid.generator.namespace` other than `cosid.namespace`, D37): 4.x
-  shares its machine ids across services to keep their 80-bit ids apart; 5.0 keeps them in the named machine
-  `cosid.machines.generator`. Migrate the shared namespace **once**, before any service: `plan --namespace <shared>
-  --layout-config <a service's yaml>` reads the largest 4.x machine id M there. The default slot offset puts the 5.0 slots at
-  the top of the nodes, `2^node-bits - 2^bits` (`2^20 - 1024` with the 4.x defaults), which leaves 4.x the most room
-  below them; `--slot-offset` overrides it, above M with `offset + 2^bits <= 2^node-bits`. `plan` reports and records the
-  `headroom`, `offset - (M + 1)`: how many more machine ids 4.x can hand out before its nodes meet 5.0's, loudly when it
-  is below `2^bits`. 4.x could hand out ids up to its hard cap `2^(cosid.generator.machine-bit)`, which `config` keeps as
-  `node-bits`, so the separation is not by construction (`guaranteed: false`): 4.x must stay below the offset. With an offset, `apply` needs no `--confirm-stopped` and
-  watches no quiet period: 4.x keeps running while each service moves, and `verify` fails once 4.x hands out a machine
-  id at or above the offset. `--slot-offset 0` migrates it at once,
-  every sharing service stopped. Each service's `apply` then refuses unless the shared namespace is prepared as its plan
-  saw it, and `config` writes `cosid.machines.generator` (with that `slot-offset`) and `machine: generator` on cosid80.
-  With friendly text the sharing services also need the same `zone`: `config` writes it per service, from its own `zone-id`
-  or `--zone`, and nothing checks it; a slot that passes to a service whose zone is behind can repeat ids.
-  With the CosIdGenerator disabled, the machine records of that namespace count for T4 and the quiet period.
-- **A snowflake in a namespace of its own** (R2-parity-01): 4.x distributed its machine id there with its own
-  `machine-bit`, possibly shared across services. It is migrated the same way, once, before each service; its slot bits
-  default to that `machine-bit` (the fewest of the snowflakes sharing it), so the default offset is 0 and it migrates
-  at once. `config` writes it as the named machine `cosid.machines.<namespace>` (characters other than letters, digits
-  and `-` become `-`) and `machine: <that name>` on each snowflake there; a static default machine gives it a static
-  slot `${COSID_<NAME>_SLOT}`.
-- **CosIdGenerator bits.** `config` keeps the 4.x `timestamp-bit`, `machine-bit`, `sequence-bit` and
-  `sequence-reset-threshold` (a threshold beyond the sequence range is taken as its largest value) and the friendly
-  `pad-start`; bits whose time and sequence exceed 63 are refused by `plan` and `config`.
-- **The share.** `__share__` is `default`, or `segment-share` when the 4.x snowflake share is enabled too: `plan`
-  refuses it without `--layout-config` or `--rename __share__=<generator>`.
-- **Keys that do not map** (a group pattern 5.0 cannot read, a name with `/`): `apply` aborts unless each is named with
-  `--allow-unmigrated <ns>.<name>`; `verify` reports any 4.x key the result does not have, such as one created after
-  `apply` by an instance left running.
-- **Separate 4.x stores.** With `--layout-config`, `plan` compares `cosid.segment.distributor.type` with `--from` and
-  `cosid.machine.distributor.type` with `--from` or `--machine-from`; when 4.x kept them apart it also wants
-  `--machine-to`, the 5.0 store of `cosid.machine.leased` that gets the slots.
-- **`config` continues the migrated keys.** It names the generators as the plan did (`--rename`, the share) and fails
-  unless each segment or periodic segment generator has its key in `apply-result.json`, a periodic one a key of its own
-  period (4, 6 or 8 digits); a generator 4.x never issued from is named with `--allow-new`. Keys of its name but of another
-  period say that their pattern was read wrongly: plan and apply again. `verify` reports a key that this version reads
-  otherwise than the result has it, as a `yyMM` key that a tool before 5.1.2 took for a year. The slot `bits` and
-  `tolerance` come from the result, and so do the layouts `config` compares with: it warns about a configuration with another
-  epoch or other bits than `plan` and `apply` checked. Read with other profiles it is wrong; that of another service of the
-  namespace, with a layout of its own, is right: go on with the one result, a second `apply` can split a counter they share.
-- **The period is the pattern's.** 4.x counts once per group key, so `group.by: year_month_day` with the pattern `yyyyMM`
-  counts per month: `config` writes `period: YEAR_MONTH`, the report says so, and the text ids stay as 4.x wrote them. A
-  pattern whose keys do not change just when the year, the month or the day does (no year in it, weeks, quarters, no date
-  field at all), or whose keys mean another day or month in another locale (`YYYY-'W'ww-e`, since weeks begin on Sunday or
-  Monday; `yyyyMMMMM`, the first letter of the month), or one finer than `group.by`, which 4.x cannot write, has no 5.0
-  period: `config` writes nothing, `plan` warns. Neither has `YYYYMMdd`, the week's year taken for the calendar's, but
-  `yyyyMMdd` in a copy of the file, given to `plan`, `apply` and `config`, goes on after every key 4.x wrote; not in the week
-  of New Year, while 4.x writes the other year.
-- **Friendly text of a zone that sets its clocks back.** It has no offset, so two ids can get the same text in the hour
-  that comes twice. The text is all a CosIdGenerator id is, and 5.0 refuses to start with such a zone: `config` writes the
-  largest offset the zone has from now on (`Europe/Berlin` becomes `+02:00`, `America/New_York` `-04:00`) and reports it.
-  Local digits then only move forward at the switch, so no new text is one 4.x wrote; with UTC for a zone east of it they
-  would move back. So they do in the wrong zone: without `cosid.generator.zone-id` 4.x wrote in the zone of its servers, and
-  the report names the one `config` took for it (`--zone`). In winter the text shows a time ahead of the wall clock, and a
-  4.x text written in winter decodes to one as much too early. A snowflake keeps its zone, since its numeric id is unique,
-  and the report says that texts can repeat. A zone whose clocks never go back again stays.
-- **`config` points at the stores `apply` wrote to** (R2-mig-01): `cosid.stores` takes the type of the result's `target`
-  (and `machineTarget`), the JDBC table options, the Mongo `database`, Redis `cluster` and the ZooKeeper connect string,
-  never a password; a migration to another type is reported, with the client the application then needs. Each
-  migrated plain segment gets `initial-offset`, its migrated next value, so that a 5.0 store without the migrated keys
-  would still start past every 4.x id. The 4.x store options become their 5.0 ones (`wait-replicas: N` → `wait: N`,
-  `fetch-plan` → `fetchPlan`, `write-concern` → `writeConcern`, the Curator retry), and a 4.x snowflake friendly
-  converter keeps its unpadded text (`pad-start: false`).
-- **Credentials.** `plan.json` keeps no password: the password of a URL's userinfo and `password=` / `pwd=` parameters
-  are removed, so give them again with `--from-option password=...` (MongoDB takes `user` / `password` /
-  `authSource` options too). The account option is `user`, or `username` as the 5.0 JDBC store names it.
-- W is taken from the later of the source and target store clocks.
-
-`apply` refuses when the 5.0 namespace has a live slot lease (5.0 runs) or other slot parameters, and, given
-`--layout-config`, checks M3 again with the real W.
+- **Shared `cosid.generator.namespace` (D37):** migrate the shared namespace **once**, before any service:
+  `plan --namespace <shared> --layout-config <service.yaml>` reads the maximum 4.x machine ID `M`, places 5.0 slots at
+  the top of the node space (`2^node-bits - 2^bits`, e.g. `2^20 - 1024`) by default (`--slot-offset` overrides, requiring
+  `offset > M` and `offset + 2^bits <= 2^node-bits`), and reports `headroom = offset - (M + 1)` (upgraded to `LOW HEADROOM`
+  below `2^bits`). Because 4.x's hard cap is `2^(cosid.generator.machine-bit)`, keeping 4.x bit widths yields
+  `guaranteed: false`: 4.x must stay below `slotOffset` while services migrate rolling (`apply` needs no
+  `--confirm-stopped` and skips `--observe`; `verify` fails if 4.x reaches `>= slotOffset`). `--slot-offset 0` migrates
+  at once with every sharing service stopped. Each service's `apply` refuses until the shared namespace is prepared as
+  planned, and `config` emits `cosid.machines.generator` + `machine: generator`. For friendly text, every sharing
+  service must also use the same `zone`. When `CosIdGenerator` is disabled, its namespace records still enter `T4` and
+  the quiet period.
+- **Snowflake in a namespace of its own:** migrated the same way once before each service; slot bits default to its
+  `machine-bit` (the minimum across snowflakes sharing that namespace), so the default offset is `0` (stop-the-world;
+  lowering `--slot-bits` leaves room for `--slot-offset`). `config` writes `cosid.machines.<sanitized-namespace>` and
+  `machine: <name>` (or `${COSID_<NAME>_SLOT}` if static).
+- **`CosIdGenerator` layout bounds:** `config` preserves `timestamp-bit`, `machine-bit`, `sequence-bit`,
+  `sequence-reset-threshold` (clamping values past the sequence max), and friendly `pad-start`. Both `plan` and `config`
+  refuse layouts where `timestamp-bit + sequence-bit > 63` or where `timestamp-bit + machine-bit + sequence-bit <= 63`.
+- **The share (`__share__`):** maps to `default`, or `segment-share` when the 4.x snowflake share is also enabled.
+  `plan` refuses `__share__` without `--layout-config` or `--rename __share__=<generator>`.
+- **Unmapped keys:** `apply` aborts unless each `NOT MIGRATED` key is explicitly allowed with
+  `--allow-unmigrated <ns>.<name>`; `verify` reports any 4.x key absent from `apply-result.json`.
+- **Separate 4.x stores:** with `--layout-config`, `plan` verifies `cosid.segment.distributor.type` against `--from` and
+  `cosid.machine.distributor.type` against `--from` / `--machine-from`, requiring `--machine-to` when split.
+- **Configuration fidelity (`config`):**
+  - Every segment and periodic-segment generator must continue a key in `apply-result.json` (periodic generators need a
+    key of their own 4-, 6-, or 8-digit period length), unless allowed with `--allow-new <generator>`.
+  - `to-string` with `pad-start: true` and `char-size < 19` is refused (no equivalent 5.0 codec).
+  - Dotted generator/machine/store names are written bracketed (`"[orders.Order]"`) in output YAML; unbracketed dotted
+    YAML keys under maps are ignored and reported.
+  - When a store's `timeout` exceeds the default `3s` `reserve-timeout`, `config` raises each affected generator's
+    `reserve-timeout` to match and reports it.
+  - `config` points `cosid.stores` at the stores `apply` actually wrote (`target` / `machineTarget`), carries over table
+    names, Mongo `database`, Redis `cluster`, ZooKeeper `connectString`, and compatible 4.x store options
+    (`wait-replicas` → `wait`, `fetch-plan` → `fetchPlan`, `write-concern` → `writeConcern`, Curator retry), writes
+    migrated `initial-offset` on plain segments, and keeps 4.x snowflake friendly `pad-start: false`.
+  - `config` warns when input layouts differ from `apply-result.json`'s checked `layouts`.
+- **Period follows `group.pattern`, not `group.by`:** `group.by: year_month_day` with `pattern: yyyyMM` counts per month
+  (`period: YEAR_MONTH`). Patterns without a matching 5.0 period (no year, weekly/quarterly, no date field),
+  locale-ambiguous patterns (`YYYY-'W'ww-e`, `yyyyMMMMM`), or patterns finer than `group.by` are warned by `plan` and
+  refused by `config`. For `YYYYMMdd` (week-based year mistaken for calendar year), change it to `yyyyMMdd` in a copy of
+  the file passed to `plan`, `apply`, and `config` (avoid migrating during New Year week).
+- **Friendly text in DST / rollback zones:** for `cosid80`, 5.0 refuses zones with future backward transitions, so
+  `config` writes the zone's largest upcoming fixed offset (e.g. `Europe/Berlin` → `+02:00`, `America/New_York` →
+  `-04:00`) and reports it (quoting offsets in YAML). Snowflakes keep their zone and report the potential text overlap.
+- **YAML anchors, aliases, merge keys, and relaxed map-key duplicates:** `FlatConfig` refuses YAML aliases (`*name`) and
+  merge keys (`<<`) because the tree model does not expand them as Spring Boot does; pass an expanded copy without
+  anchors, aliases, or merge keys. Across merged multi-document files, `ConfigDocuments` refuses different relaxed
+  spellings of the same map entry (e.g. `trade-id` in one document and `tradeId` in another); use one consistent
+  spelling across all documents.
+- **Credentials & live-lease checks:** `plan.json` strips passwords from URLs and options. `apply` refuses if the 5.0
+  namespace already has live slot leases or mismatched `{limit, tolerance, slotOffset}`, and re-checks M3 at the real `W`.
 
 ### Profiles
 
-A configuration file can hold several documents (after `---`, or `#---` / `!---` in `.properties`), and one with
-`spring.config.activate.on-profile` (or the older `spring.profiles`) applies with some profiles only. No file tells which
-profiles production runs with, and a document of another one can carry a static machine id, an epoch or a namespace that
-makes ids repeat. So the operator names them, on `plan`, `apply` and `config` alike, for `--layout-config`,
-`--target-config` and `--input`:
+A configuration file can contain multiple documents (separated by `---` in YAML or `#---` / `!---` in `.properties`)
+with `spring.config.activate.on-profile` (or legacy `spring.profiles`) conditions. Specify active profiles on `plan`,
+`apply`, and `config` for `--layout-config`, `--target-config`, and `--input`:
 
-- `--profile <name>`, repeated for each profile that is active in one 4.x process at the same time; `--profile default` when
-  production names none (Spring then takes the `spring.profiles.active` of the file, or else its `spring.profiles.default`,
-  or else the profile `default`). The documents that match are merged in file order, later ones win, as Spring Boot does it:
-  expressions with `!`, `&`, `|` and parentheses, lists, and the `spring.profiles.include` and `spring.profiles.group` of the
-  file count. The report lists the documents merged and left out, and a named profile no document mentions.
-- Deployments that run with different profiles (one with `eu`, one with `us`) are never named together: the last document
-  would win, and all of them would get its static machine id. The report warns when documents of two profiles set a
-  `cosid.*` key to different values, but not when only one of them overrides the base document. Run `config` once per deployment, with its own
-  `--profile` and `--output`. One `plan` and `apply` serve them all while their namespace, stores and group patterns are the
-  same. Their layouts may differ: each keeps its own, and `config` warns about it.
-- Without `--profile`, a conditional document that sets a `cosid.*` key is refused, with its expression. One that sets none
-  is ignored.
-- `spring.config.activate.on-cloud-platform`, or a placeholder in `on-profile` (`${..}`, or `@..@`, which Maven fills in when
-  it builds the jar), cannot be decided here: such a document is refused when it sets a `cosid.*` key and its profiles do
-  not already leave it out. Pass a copy of the file that keeps the documents that apply in production, without the condition,
-  and leaves out the others. So is a document with `on-cloud-platform` that sets `spring.profiles.*` while others set
-  `cosid.*` keys for some profiles.
-- Nor can a placeholder in the profiles the file itself activates, such as `spring.profiles.active: ${STAGE:prod}`: while a
-  document sets `cosid.*` keys for some profiles, the file is refused. Name the profiles of production instead of
-  `default`. Where it names none, or the placeholder is in `spring.profiles.include` or `spring.profiles.group`, pass a copy
-  of the file with the value written out; for `@..@` that is the file in the built jar.
-- Only the file given is read: neither `application-<profile>.yaml` next to it nor `spring.config.import`. Where those set
-  `cosid.*` keys, write one file with the values production has.
+- Repeat `--profile <name>` for every profile active simultaneously in one production 4.x process, or pass
+  `--profile default` when production specifies no profile (Spring activates `spring.profiles.active`, else
+  `spring.profiles.default`, else `default`). Matching documents merge in file order (later wins), supporting `!`, `&`,
+  `|`, parentheses, lists, `spring.profiles.include`, and `spring.profiles.group`.
+- **Never combine profiles from separate deployments** (e.g. `eu` and `us`): the last document would win for all of
+  them. Run `config` once per deployment with its own `--profile` and `--output`; one `plan` and `apply` suffice while
+  namespace, stores, and group patterns match.
+- Without `--profile`, any conditional document setting `cosid.*` keys is refused with its expression.
+- Unresolvable conditions — `spring.config.activate.on-cloud-platform`, or `${..}` / Maven `@..@` placeholders in
+  `on-profile` or active profile settings when conditional `cosid.*` documents exist — are refused. Pass explicit
+  `--profile` values or a resolved copy of the file (for `@..@`, the file from the built jar).
+- Cross-document relaxed duplicates of a map entry (`cosid.segment.provider`, `cosid.snowflake.provider`,
+  `cosid.generators`, `cosid.stores`), such as `trade-id` in document 1 and `tradeId` in document 2, are refused; unify
+  the spelling across all documents.
+- YAML aliases (`*name`) and merge keys (`<<`) are refused; pass an expanded copy of the file.
+- Only the specified file is read; sibling `application-<profile>.yaml` files and `spring.config.import` are not loaded.
 
 ### A segment counter several services share
 
-In 4.x, services that write one table take their ids from one counter: the same segment name in the same namespace, set
-with `cosid.segment.provider.<name>.namespace` (or `cosid.segment.share.namespace`), whatever their own
-`cosid.namespace`. A 5.0 segment has no namespace of its own: its key is `{cosid.namespace}/{name}`. Migrated with each
-service, `shared.order` would become `svc-a/order` and `svc-b/order`, two counters that issue the same ids: grouped
-segments from the next period on, plain ones at once without the seal (which sets them `2^40` apart). No store tells who
-else takes ids from a counter, so the operator does:
+In 4.x, services sharing a table share one counter via `cosid.segment.provider.<name>.namespace` (or
+`cosid.segment.share.namespace`). In 5.0, segments have no namespace of their own (`{cosid.namespace}/{name}`), so
+migrating per service splits `shared.order` into `svc-a/order` and `svc-b/order`, issuing duplicate IDs:
 
-- `plan` warns about each namespace other than `cosid.namespace` that keeps segments of the service, with the 4.x keys and
-  where 5.0 would count them.
-- `apply` refuses, before the quiet period and before it writes anything, unless `--confirm-exclusive <4.x namespace>`
-  names each of them. It says that no other service takes ids from the segments this configuration keeps there. The one
-  exception is a service of the same `cosid.namespace` that `config` converts with this very `apply-result.json`: plan and
-  apply once, then run `config` for each of them. A plan for each can split the counter there too: the 4.x share is
-  `default` for one service and `segment-share` for one whose snowflake share is enabled. The definitions count, with or
-  without a key in the store. A namespace that keeps no segments of the service is refused, and so is a definition of
-  `--layout-config` that the plan does not have, confirmed or not: `apply` would not migrate it, so plan again.
-- `config` writes nothing unless the result records the confirmation or `config` gets the option too, as it needs with a
-  result before 5.1.2. The output says, per segment, that its counter is now `{cosid.namespace}/{name}` and rests on it.
-  Even then the result must have that very 4.x counter, not only a 5.0 key of its name, unless `--allow-new` names the
-  generator.
-- `verify` warns when the result lacks the record: check the 4.x configuration of every other service for the same segment
-  names in that namespace. Where one has them, both services can have issued the same ids since they moved to 5.0, unless
-  `config` converted both with this result.
+- `plan` warns on every segment namespace other than `cosid.namespace`.
+- `apply` refuses (before `--observe` and before any write) unless each such namespace is confirmed with
+  `--confirm-exclusive <4.x namespace>`, declaring no other service takes IDs from those counters (except services with
+  the same `cosid.namespace` converted via `config` from this exact `apply-result.json`). Definitions count even if no
+  key exists in the store yet; unknown namespaces and unplanned definitions in `--layout-config` are refused.
+- `config` refuses unless the result records `confirmedExclusive` or `--confirm-exclusive` is passed (for pre-5.1.2
+  results), and verifies the result contains the 4.x counter itself (unless `--allow-new` names the generator).
+- `verify` prints a `WARNING` when a pre-5.1.2 result lacks `confirmedExclusive`: audit all other services' 4.x configs.
 
-**When the counter is shared**, migrate its namespace once on its own, and take every id from that one 5.0 namespace:
+**When multiple services actually share the counter**, migrate that namespace once on its own:
 
-1. Stop every 4.x service that takes ids from it.
-2. Write a 4.x configuration of the shared namespace, `shared.yaml`: `cosid.namespace: shared`, `cosid.segment.distributor` as
-   the services have it, and every segment any of them keeps there (`namespace: shared` on them may stay), with
-   `cosid.segment.share.enabled: false` unless the share is one of them. If `shared` is the `cosid.namespace` of one of the
-   services, that is its own configuration with the missing definitions added. If machine ids are distributed in it too
-   (`cosid.generator.namespace`, a snowflake's), its slots follow the configuration of a service that does so: `plan` and
-   `apply` take that one as `--layout-config`, with `plan --slot-offset 0`, as above, and its segments go along. Add the
-   missing definitions there too, each with `namespace: shared`: `plan` reads the group keys of a segment with the
-   `group.pattern` of its definition, or of `--group-pattern`.
-3. Run `plan --namespace shared --layout-config shared.yaml`, `apply`, `verify` and `config --input shared.yaml`: `shared.order`
-   becomes `shared/order`, nothing is split and nothing is to be confirmed. The output is a 5.0 configuration with
-   `cosid.namespace: shared`.
-4. Take those definitions out of the 4.x configuration of each service and migrate what is left as usual. Take the share
-   out with `cosid.segment.share.enabled: false`: 4.x enables it by default, so deleting its block is not enough, and
-   `config` then asks for a generator `default`, which `--allow-new` must not name here. The seal has moved the 4.x counter
-   up by `2^40`, which no other migration reads now; a configuration that still has the definitions is still refused.
-5. In 5.0, take the ids from the generators of step 3 on `cosid.namespace: shared`. Any number of runtimes may run on it, they
-   count together: applications whose `cosid.namespace` is `shared`; or, in a service with generators of its own, a second
-   `CosIdRuntime` that its code starts (kept out of the Spring beans, which expect one); or one application that issues for
-   the others, such as [cosid-server](../server/README.md) with `cosid.server.ids.enabled=true`.
+1. Stop every 4.x service using that counter.
+2. Create `shared.yaml` with `cosid.namespace: shared`, the services' `cosid.segment.distributor`, and every segment
+   stored in `shared` (set `cosid.segment.share.enabled: false` unless `__share__` is one of them). If `shared` also
+   distributes machine IDs (`cosid.generator.namespace` or a snowflake namespace), use a sharing service's config as
+   `--layout-config` with `plan --slot-offset 0` and include every missing segment definition with `namespace: shared`.
+3. Run `plan --namespace shared --layout-config shared.yaml`, `apply`, `verify`, and `config --input shared.yaml`:
+   `shared.order` maps to `shared/order` with no split and no `--confirm-exclusive` needed.
+4. Remove those segment definitions from each service's 4.x config (disable share explicitly via
+   `cosid.segment.share.enabled: false`, because 4.x enables it by default) and migrate the remaining service config.
+5. In 5.0, issue from the `cosid.namespace: shared` generators (directly in apps whose namespace is `shared`, via a
+   dedicated non-Spring-managed `CosIdRuntime` in code, or centrally via [cosid-server](../server/README.md) with
+   `cosid.server.ids.enabled=true`).
 
-`OwnSegmentNamespaceTest` runs both ways on H2.
+`OwnSegmentNamespaceTest` verifies both paths on H2.
 
 ## Tests
 
-The tests write real 4.x data with the released 4.1.1 jars: `src/test/legacy4x` is a source set compiled against them
-alone and loaded in a class loader of its own (4.x and 5.0 share the package `me.ahoo.cosid`). Each scenario
-(`MigrationScenarioTest`) migrates segments, grouped segments of the current and past periods and machine ids, issues
-ids with a 5.0 `CosIdRuntime` and asserts M1–M3; leaves a 4.x instance running (the quiet period aborts `apply`; with
-the check off, the seal keeps its ranges away); and interrupts `apply` before and after the seal. H2 (over TCP) and
-ZooKeeper (curator-test) always run, Redis and MongoDB in Testcontainers when Docker is available; the cross-type cases
-are ZooKeeper → H2, Redis → H2 and MongoDB → ZooKeeper. `config` has goldens under `src/test/resources/config`
-(`-Pcosid.migration.updateGoldens=true` rewrites them; each case has the `apply-result.json` of its keys), and `ConfigBindingTest` binds each golden through Spring Boot's
-YAML loader and `Binder` into the `CosIdProperties` of `spring/autoconfigure` and maps it with `CosIdSpecs.toSpec`;
-`ConfigRuntimeTest` starts a 5.0 `CosIdRuntime` from `config`'s output after a migration (ZooKeeper → H2, tables and a
-snowflake namespace of their own) and issues past every 4.x id. That
-edge is test scope only (`DependencyRules.TEST_EDGES`); `checkNoSpring` fails the build if the fat jar carries Spring.
+Tests write real 4.x data using the released 4.1.1 jars compiled in the isolated `src/test/legacy4x` source set and
+loaded in a dedicated class loader. `MigrationScenarioTest` verifies M1–M3 across plain segments, grouped segments
+(current and past periods), machine IDs, forgotten 4.x instances, and interrupted `apply` runs on H2 (TCP), ZooKeeper
+(curator-test), Redis, and MongoDB (Testcontainers), plus cross-backend migrations (ZooKeeper → H2, Redis → H2,
+MongoDB → ZooKeeper). `ConfigBindingTest` binds every golden under `src/test/resources/config`
+(`-Pcosid.migration.updateGoldens=true`) through Spring Boot's YAML loader and `CosIdSpecs.toSpec`; `ConfigRuntimeTest`
+starts a real 5.0 `CosIdRuntime` from `config` output; `checkNoSpring` ensures the shadow jar carries no Spring classes.

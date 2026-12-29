@@ -24,9 +24,11 @@ docker run -d -p 8688:8688 \
 
 每项设置都可以来自环境变量（`COSID_SERVER_AUTH_TOKENS_0`）或挂载的 `application.yaml`。镜像以非 root 用户在 8688 端口运行；
 `/actuator/health/liveness` 不访问存储即可应答，用作容器健康检查。`/actuator/health/readiness` 还会检查后备存储
-（在 key `cosid-server/readiness` 上预留大小为 1 的区间，同一时间最多一次，结果复用 1 秒，2 秒内无应答即为 `DOWN`），
-存储宕机时负载均衡器就不再向该实例发送调用。这项检查是健康贡献者 `cosidServerStore`（`/actuator/health/cosidServerStore`），自定义 readiness 组时按这个名字包含它。带 `options.url` 的 JDBC 后备存储会得到一个 HikariCP 连接池：
-最多 `blocking.threads` + 生成器数 + 1 个连接（默认且无生成器时为 65），空闲保留 2 个，取连接最多等待存储的 `timeout`；镜像内置 MySQL、MariaDB、PostgreSQL 与 SQL Server 驱动。
+（在保留 key `cosid-server/readiness` 上预留大小为 1 的区间，同一时间最多一次，结果复用 1 秒，2 秒内无应答即为 `DOWN`），
+存储宕机时负载均衡器就不再向该实例发送调用。这项检查是健康贡献者 `cosidServerStore`
+（`/actuator/health/cosidServerStore`），自定义 readiness 组时按这个名字包含它。带 `options.url` 的 JDBC 后备存储会得到一个
+HikariCP 连接池：最多 `blocking.threads` + 生成器数 + 1 个连接（默认且无生成器时为 65），空闲保留 2 个，取连接最多等待存储的
+`timeout`；镜像内置 MySQL、MariaDB、PostgreSQL 与 SQL Server 驱动。
 [`examples/server/compose.yaml`](https://github.com/Ahoo-Wang/CosId/tree/main/examples/server) 在 Redis 上运行服务端，并附带一个客户端。
 从源码构建镜像：`./gradlew :server:dockerImage`（或 `:server:bootBuildImage`）。
 
@@ -35,6 +37,25 @@ docker run -d -p 8688:8688 \
 `JAVA_OPTS`（默认 `-XX:MaxRAMPercentage=75.0`，堆大小随容器内存限制）用于追加参数。
 
 ## 客户端
+
+::: code-group
+
+```kotlin [Gradle (Kotlin)]
+dependencies {
+    implementation(platform("me.ahoo.cosid:cosid-bom:__COSID_VERSION__"))
+    implementation("me.ahoo.cosid:cosid-store-remote")
+}
+```
+
+```xml [Maven]
+<dependency>
+    <groupId>me.ahoo.cosid</groupId>
+    <artifactId>cosid-store-remote</artifactId>
+    <version>__COSID_VERSION__</version>
+</dependency>
+```
+
+:::
 
 ```yaml
 cosid:
@@ -56,8 +77,9 @@ cosid:
       store: remote
 ```
 
-客户端使用 JDK `HttpClient`，没有第三方依赖。时长可以是 `Duration`、毫秒数、ISO-8601，或 `500ms` / `3s` / `1m` / `1h`。
-有明确结果的应答会映射为对应结果：
+客户端使用 JDK `HttpClient`，没有第三方依赖，且不接受 `StoreConfig.client`。`baseUrl` 必须是带主机名的 `http` 或
+`https` URL；向非回环主机通过明文 `http://` 发送 Bearer `token` 时会在启动时记录一条告警。`requestTimeout` 约束整个
+HTTP 调用，包括读取响应体。时长可以是 `Duration`、毫秒数、ISO-8601，或 `500ms` / `3s` / `1m` / `1h`。有明确结果的应答会映射为对应结果：
 
 | 状态 | 客户端 |
 |---|---|
@@ -67,7 +89,7 @@ cosid:
 | `409 lease_lost` | 空的 renew 结果、`false` 的 release 结果 |
 | `409 namespace_mismatch` | `NamespaceMismatchException` |
 | seal 时返回 `501` | `false` |
-| `504 store_timeout` | 原因为 `StoreTimeoutException` 的 `RemoteStoreException`（计为存储超时） |
+| `504`（`store_timeout` 或空响应体的网关超时） | 原因为 `StoreTimeoutException` 的 `RemoteStoreException`（计为存储超时） |
 | 其他 | 带 `status()`、`code()` 的 `RemoteStoreException`；`503`、`504` 以及没有应答的调用为 `transientFailure()` |
 
 ## API
@@ -86,18 +108,24 @@ key 与命名空间放在 JSON 请求体中，从不放在路径里。错误为 
 | GET | `/ids/{generator}/periodic?count=n` | | `{period, values: [...]}`，全部属于同一周期（可选） |
 
 租约为 `{namespace, slot, ownerKey, incarnation, fence, expiresAt, floor, ceiling, storeNow}`。路径中没有生成器时，
-发号端点使用 `default`。`periodic` 应答在周期边界处截止，因此可能少于 `count` 个值；已禁用的生成器应答 `409 generator_disabled`。
+发号端点使用 `default`。`periodic` 应答在周期边界处截止，因此可能少于 `count` 个值；已禁用的生成器应答
+`409 generator_disabled`。区间 key `cosid-server/readiness` 保留给服务端就绪检查使用：`/ranges:reserve` 与
+`/ranges:seal` 会以 `403 forbidden` 拒绝它。
 
-其他状态：`400 bad_request`（缺少字段、字符集或长度不合法、值超过上限）、`401`（没有 token）、`403`（token 超出其命名空间，
-或 client token 访问业务路径以外的路径）、`429 too_many_keys` / `too_many_namespaces`、带 `Retry-After: 1` 的 `503 busy`、`504 store_timeout`
-以及 `500 store_error`。后备存储的错误只返回通用消息，细节写入服务端日志。每个响应都带有 `Cache-Control: no-store`。
-OpenAPI 文档位于 `/v3/api-docs`，Swagger UI 位于 `/swagger-ui.html`；两者都需要不受限的 token，除非设置了 `cosid.server.docs.public=true`（见下文）。
+其他状态：`400 bad_request`（缺少字段、字符集或长度不合法、值超过上限、非法 JSON 或带 `.` / `..` 路径段）、
+`401 unauthorized`（没有 token 或未知 token）、`403 forbidden`（token 超出其命名空间、访问保留的就绪检查 key，或
+client token 访问业务路径以外的路径）、`404 not_found`（路径或生成器不存在）、`405 method_not_allowed`、
+`429 too_many_keys` / `too_many_namespaces`、`501 unsupported`（后备存储缺少该原语）、带 `Retry-After: 1` 的
+`503 busy`、`504 store_timeout` 以及 `500 store_error`。后备存储的错误只返回通用消息，细节写入服务端日志。每个响应都带有
+`Cache-Control: no-store`。OpenAPI 文档位于 `/v3/api-docs`，Swagger UI 位于 `/swagger-ui.html`；两者都需要不受限的
+token，除非设置了 `cosid.server.docs.public=true`（见下文）。
 
 ## 认证
 
 **Bearer token 默认开启。** 没有配置任何 token 或 client 时，除非设置 `cosid.server.auth.allow-anonymous=true`
-（见[受信任的内网](#受信任的内网免-token-部署)），否则服务端拒绝启动。服务端还拒绝短于 16 个字符的 token，也拒绝仍含 `${` 的
-token：环境变量没有设置时，占位符不能变成一个谁都能在文档里读到的 token。
+（见[受信任的内网](#受信任的内网免-token-部署)），否则服务端拒绝启动。服务端还拒绝空白或重复的 token、去除首尾空白后短于
+16 个字符的 token，以及仍含 `${` 的 token、命名空间或 key 前缀：环境变量没有设置时，占位符不能变成一个谁都能在文档里读到的
+token。每个 client 配置至少需要指定 `namespaces` 或 `key-prefixes` 之一。
 
 ```yaml
 cosid:
@@ -112,14 +140,17 @@ cosid:
       public-paths: [ /actuator/health, /actuator/health/** ]
 ```
 
-client token 只能访问其命名空间（`*` 表示全部）与 key 前缀：其他一律 `403`。发号端点用服务端自身运行时的 `cosid.namespace`
-与 client 的命名空间做比对。client token **只能访问业务路径**：存储原语（`/ranges:*`、`/slots:*`）与 `/ids/**`，设置了
-`spring.mvc.servlet.path` 时位于其下。其他路径对它一律 `403`，不论 `management.endpoints.web.base-path` 或 `springdoc.*.path`
-把 Actuator 与 springdoc 移到哪里：它们不区分命名空间（`cosid` 端点可以为任意生成器发号），所以只有不受限的 `tokens` 可以访问。
-公开路径先于它判断，health 仍然公开；公开路径按配置原样匹配，移动 Actuator 时要一并修改。带 `.` 或 `..` 路径段的请求返回 `400`。
+client token 只能访问其命名空间（`*` 表示全部）与 key 前缀：其他一律 `403`。带有命名 machine 的客户端会在该 machine
+自己的命名空间里租用槽位，因此需在 `namespaces` 中同时列出两者（例如 `[order-service, global-ids]`），否则会收到 `403`。
+发号端点用服务端自身运行时的 `cosid.namespace` 与 client 的命名空间做比对。client token **只能访问业务路径**：存储原语
+（`/ranges:*`、`/slots:*`）与 `/ids/**`，设置了 `spring.mvc.servlet.path` 时位于其下。其他路径对它一律 `403`，不论
+`management.endpoints.web.base-path` 或 `springdoc.*.path` 把 Actuator 与 springdoc 移到哪里：它们不区分命名空间
+（`cosid` 端点可以为任意生成器发号），所以只有不受限的 `tokens` 可以访问。公开路径先于它判断，health 仍然公开；默认的
+`public-paths` 会自动随 `spring.mvc.servlet.path` 前移，自定义的 `public-paths` 则按配置原样匹配（移动 Actuator
+时要一并修改）。带 `.` 或 `..` 路径段的请求返回 `400`。
 
-Actuator 运行在独立端口（`management.server.port` 不同于 `server.port`）时不经过这套认证，所以服务端拒绝启动，匿名模式除外。
-请让 Actuator 留在主端口；health 在主端口上公开，可供探针使用。
+Actuator 运行在独立端口（`management.server.port` 不同于 `server.port`）时不经过这套认证，所以服务端拒绝启动，匿名模式除外
+（负端口会关闭 HTTP Actuator）。请让 Actuator 留在主端口；health 在主端口上公开，可供探针使用。
 
 ### 在浏览器里查看 Swagger UI
 
@@ -130,7 +161,7 @@ Actuator 运行在独立端口（`management.server.port` 不同于 `server.port
 （`springdoc.show-actuator: true`；设为 `false` 即不列出），但无法调用任何端点："Try it out" 需要先通过 Authorize 填入 token，
 并像其他调用一样鉴权；Actuator 仍然需要不受限的 token。
 
-### 受信任的内网免 token 部署
+### 受信任的内网免 token 部署 {#受信任的内网免-token-部署}
 
 在受信任的网络内（例如 Kubernetes 集群内），服务端可以不用 token 运行。不配置任何 token 与 client，并允许匿名调用：
 
@@ -161,10 +192,10 @@ cosid:
 
 ## 限制
 
-| 属性 | 默认值 | |
+| 属性 | 默认值 | 含义 |
 |---|---|---|
 | `limits.min-ttl` / `max-ttl` | `100ms` / `1h` | 租约 ttl 的范围 |
-| `limits.max-tolerance` | `1m` | |
+| `limits.max-tolerance` | `1m` | 最大租约容忍时间 |
 | `limits.max-slot-limit` | `65536` | 存储为每个命名空间准备 `limit` 个槽位 |
 | `limits.max-reserve` | `1e12` | 最大区间大小 |
 | `limits.max-count` | `1000` | 发号端点的最大 `count` |
@@ -181,7 +212,7 @@ Tomcat 的平台线程。
 指标 `cosid.server.call.rejections{reason=busy|too_many_keys|too_many_namespaces}` 统计被拒绝的调用。Actuator 暴露
 `health`（公开，带 `liveness` 与 `readiness` 探针）、`info`、`prometheus` 与 `cosid`。
 
-## 由服务端发号
+## 由服务端发号 {#由服务端发号}
 
 ```yaml
 cosid:
@@ -199,10 +230,14 @@ cosid:
 curl -H "Authorization: Bearer $TOKEN" 'http://cosid-server:8688/ids/ticket?count=10'
 ```
 
-**JavaScript 客户端：**`/ids` 返回 JSON 数字，而 `JSON.parse` 会对大于 2^53 的整数做舍入，所以 63 位的 ID（`SNOWFLAKE_MS`
-的 ID 都是：纪元 2019 年之后约 25 天就超过了 2^53）可能变成相邻的另一个 ID：两个 ID 会成为同一个数。非 JVM 客户端请读 `/ids/{generator}/strings`（没有 codec
-时就是十进制文本），或者让该生成器使用 `JS_SAFE_*` 布局。
+开启 `ids.enabled: true` 时，服务端拒绝名为 `strings` 或 `periodic` 的生成器，因为这两个名字会与发号端点的路径段冲突。
 
-此时服务端就是一个普通的 `CosIdRuntime`：时间型生成器同样需要 `cosid.machine`，每个服务端实例租用自己的槽位。同一服务端命名空间发出的 ID 对所有调用方都唯一，这是实现跨服务唯一的一种方式；另一种是在各服务里使用[共享的命名 machine](concepts/slot-lease.md#跨服务全局唯一)，每个 ID 不需要一次调用。
+**JavaScript 客户端：**`/ids` 返回 JSON 数字，而 `JSON.parse` 会对大于 2^53 的整数做舍入，所以 63 位的 ID（`SNOWFLAKE_MS`
+的 ID 都是：纪元 2019 年之后约 25 天就超过了 2^53）可能变成相邻的另一个 ID：两个 ID 会成为同一个数。非 JVM 客户端请读
+`/ids/{generator}/strings`（没有 codec 时就是十进制文本），或者让该生成器使用 `JS_SAFE_*` 布局。
+
+此时服务端就是一个普通的 `CosIdRuntime`（与外部调用共用同一个后备存储，而非另建客户端）：时间型生成器同样需要 `cosid.machine`，
+每个服务端实例租用自己的槽位。同一服务端命名空间发出的 ID 对所有调用方都唯一，这是实现跨服务唯一的一种方式；另一种是在各服务里使用
+[共享的命名 machine](concepts/slot-lease.md#跨服务全局唯一)，每个 ID 不需要一次调用。
 
 全部 `cosid.server.*` 属性见[配置参考](../reference/config/server.md)。

@@ -1,5 +1,9 @@
 # Migrating from 3.x to 4.0
 
+> [!WARNING]
+> **Historical 3.x → 4.0 archive.** The `main` branch is now **CosId 5.x** (clean-room 5.0 rewrite); 4.x maintenance lives on branch `4.x`.
+> If you are upgrading from 4.x to **CosId 5.x**, see the [4.x → 5.0 migration guide](../documentation/docs/en/guide/migration/from-4x.md) and [`docs/architecture/roadmap.md`](architecture/roadmap.md).
+
 > Upgrade to the latest 3.4.x first and clear its deprecation warnings. Rolling upgrades are supported from 3.4.x only.
 
 ## Requirements

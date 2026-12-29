@@ -4,8 +4,10 @@
 
 # ShardingSphere 集成 CosId 实战
 
-::: warning 4.x 文章
-本文描述的是 CosId 4.x 以及当时 ShardingSphere 中的 CosId 算法。CosId 5 请参阅[分片算法](../../guide/integrations/sharding.md)与[从 4.x 迁移](../../guide/migration/from-4x.md)。
+::: warning CosId 1.x / 4.x 历史归档
+本文仅作历史归档参考，描述的是 **CosId 5.x 中已移除**的 CosId 1.x / 4.x API 与配置（包括 `IdGeneratorProvider`、`__share__` 与 `cosid-shardingsphere` YAML）。
+
+如果你正在使用 **CosId 5.x**，请参阅[分片算法](/zh/guide/integrations/sharding)与[从 4.x 迁移](/zh/guide/migration/from-4x)。
 :::
 
 ## 背景
@@ -102,7 +104,7 @@ Apache ShardingSphere 是一款开源分布式数据库生态项目，由 JDBC�
 | 名称        | 数据类型     | 说明                                              | 默认值         |
 |-----------|----------|-------------------------------------------------|-------------|
 | id-name   | `String` | `IdGenerator` 的名称（在 `IdGeneratorProvider` 中已注册） | `__share__` |
-| as-string | `String` | 是否生成字符串类型的ID                                    | `fasle`     |
+| as-string | `String` | 是否生成字符串类型的ID                                    | `false`     |
 
 ```yaml
 spring:
@@ -276,4 +278,4 @@ spring:
 
 - ShardingSphere 官方文档：<https://shardingsphere.apache.org/document/current/cn/overview/>
 - IntelliJ IDEA: <https://www.jetbrains.com/help/idea/class-diagram.html>
-- CosId-ShardingSphere: <https://cosid.ahoo.me/guide/integrations/shardingsphere.html>
+- CosId 5 分片算法：[分片算法](/zh/guide/integrations/sharding)

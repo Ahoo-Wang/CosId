@@ -29,19 +29,21 @@ benchmark/
 | P8 | periodic segment (daily) across period switches | throughput, p99.9 at the switch |
 | P9 | codecs: Radix62/36 encode and decode, Friendly | throughput, allocation |
 | P10 | store primitives: reserve, acquire, renew, per backend | mean and p99 latency |
-| P11 | Spring context start to the first id | time |
+| P11 | Spring context start to the first id | time, allocation |
 | P12 | `IdFiller.fill` | throughput, allocation |
 | P13 | UUIDv7 (5.x only, a trend, not judged), 1 / 4 / 16 threads | throughput |
 
 A row's limit is the wider of 4.x with its error (JMH's 99.9% confidence interval) and 4.x with a tolerance: 5% for
 throughput and average time, the larger of 10% and +100 ns for p99 / p99.9 (D50: a tail below a microsecond moves by
-the timer's resolution and the runner's noise more than by 10%), and the larger of 5% and +64 B for allocation. A row that fails runs
-again in fresh forks, and only a failed re-run counts as a regression. The store scenarios (P7, P10) run each side
-twice in ABBA order (4.x, 5.x, 5.x, 4.x), so that neither side always runs right after the other on the store. The gate is end-to-end ID generation (D44): a
-row of a component (P9 codecs, P10 store primitives) that misses these limits only warns, up to 20% for throughput and
-average time, the larger of 30% and +100 ns for p99 / p99.9 and the larger of 25% and +64 B for allocation, and fails beyond them. The gate runs
-on GitHub's shared runners (D31): both sides of a scenario run on the same runner, interleaved, and are judged against
-each other with these tolerances, never against numbers from another runner or another run, which are noise.
+the timer's resolution and the runner's noise more than by 10%), and the larger of 5% and +64 B for allocation. A row
+that fails runs again in fresh forks, and only a failed re-run counts as a regression. The store scenarios (P7, P10) run
+each side twice in ABBA order (4.x, 5.x, 5.x, 4.x), so that neither side always runs right after the other on the store.
+The gate is end-to-end ID generation (D44): a row of a component (P9 codecs, P10 store primitives) that misses these
+limits only warns, up to 20% for throughput and average time, the larger of 30% and +100 ns for p99 / p99.9 and the
+larger of 25% and +64 B for allocation, and fails beyond them. The gate runs on GitHub's shared runners (D31; release
+profile: JMH 1.37, 3 forks, 5 × 2 s warmup, 5 × 2 s measurement, `-prof gc`, JDK 21): both sides of a scenario run on
+the same runner, interleaved, and are judged against each other with these tolerances, never against numbers from
+another runner or another run, which are noise.
 
 Run it yourself:
 
@@ -53,11 +55,14 @@ benchmark/compare BASELINE.json CANDIDATE.json
 
 ## 5.0 results
 
-The gate on the GA commit, the eighth run against 4.1.1 ([run 40887469149](https://github.com/Ahoo-Wang/CosId/actions/runs/40887469149), `be35de36`), passes 8
-of 8 groups by the rules of D50, with one exception the user accepted: the p99.9 of `MySqlStoreBenchmark.acquire_t1`, a
-component row (4.1.1 2.7 / 2.4 ms, 5.0 4.0 / 3.4 ms, first run / re-run); throughput, average time and allocation pass
-on every row. The report, its verdict under the earlier rules and the 4.1.1 side are in
-[`docs/jmh/5.0.0/`](https://github.com/Ahoo-Wang/CosId/tree/main/docs/jmh/5.0.0). End to end, the segment chains at one thread, step 10, issue 4.x → 5.0:
+The gate on the GA commit, the eighth run against 4.1.1
+([run 40887469149](https://github.com/Ahoo-Wang/CosId/actions/runs/40887469149), `be35de36`), passes **7 of 8 groups**
+by the rules of D50, while 1 group (`mysql`) has one failing component row accepted as a 5.0.0 exception: the p99.9 of
+`MySqlStoreBenchmark.acquire_t1` (4.1.1 2.7 / 2.4 ms, 5.0 4.0 / 3.4 ms, first run / re-run); throughput, average time
+and allocation pass on every row. The full report, its verdict under the earlier rules, and the 4.1.1 baseline are in
+[`docs/jmh/5.0.0/`](https://github.com/Ahoo-Wang/CosId/tree/main/docs/jmh/5.0.0).
+
+End-to-end segment chains at one thread, step 10 (4.1.1 → 5.0):
 
 | Store | 4.1.1 (ops/µs) | 5.0 (ops/µs) |
 |---|---|---|
@@ -66,11 +71,26 @@ on every row. The report, its verdict under the earlier rules and the 4.1.1 side
 | Redis | 2.15 | 406 |
 | ZooKeeper | 0.33 | 401 |
 
+Selected single-thread highlights from [`docs/jmh/5.0.0/report.md`](https://github.com/Ahoo-Wang/CosId/blob/main/docs/jmh/5.0.0/report.md):
+
+| Benchmark | Metric | 4.1.1 | 5.0 |
+|---|---|---|---|
+| `SegmentBenchmark.generate_t1` (`step=100`) | throughput (share of `AtomicLong`) | 157.4 ops/µs (74%) | 215.9 ops/µs (101%) |
+| `CosId80Benchmark.friendly_t1` | throughput / allocation | 4,969 ops/ms / 524 B/op | 9,186 ops/ms / 120 B/op |
+| `CodecBenchmark.friendlyDecode_t1` | throughput / allocation | 1,621 ops/ms / 2,360 B/op | 36,357 ops/ms / 0 B/op |
+| `IdFillerBenchmark.fill_t1` | throughput / allocation | 35,202 ops/ms / 64 B/op | 111,923 ops/ms / 24 B/op |
+| `SpringStartBenchmark.startToFirstId_t1` | mean time / allocation | 16.20 ms / 7.12 MB | 14.21 ms / 6.13 MB |
+| `UuidV7Benchmark.generate_t1` (5.x trend) | throughput | — | 31.82 ops/µs |
+
 Each group runs on a runner of its own, so numbers of different groups or runs do not compare: the release candidate's
 gate (the seventh run, [run 40832851823](https://github.com/Ahoo-Wang/CosId/actions/runs/40832851823)) measured
-MongoDB 1.75 → 392 on another runner.
+MongoDB 1.75 → 392 on another runner. Paths not covered by the gate (such as `cosid-server`, `cosid-store-remote`, and
+counting with `cosid.metrics.generated.enabled: true`) are listed in
+[`benchmark/scenarios.md`](https://github.com/Ahoo-Wang/CosId/blob/main/benchmark/scenarios.md).
 
 ## Historical results
 
-`docs/jmh/` also holds 4.x results (`SegmentChainId` on MySQL and Redis), kept for reference. They were measured on
-other hardware and are not comparable with the release gate.
+`docs/jmh/` holds [`docs/jmh/5.0.0/`](https://github.com/Ahoo-Wang/CosId/tree/main/docs/jmh/5.0.0) (the GA release gate
+report and 4.1.1 baseline) and [`docs/jmh/4.1.0/`](https://github.com/Ahoo-Wang/CosId/tree/main/docs/jmh/4.1.0) (a
+local Apple M4 smoke baseline on 4.1.0, kept for reference and not comparable with the CI release gate). Earlier 4.x
+`SegmentChainId` benchmark files remain on the [`4.x`](https://github.com/Ahoo-Wang/CosId/tree/4.x/docs/jmh) branch.

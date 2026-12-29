@@ -1,7 +1,8 @@
 # cosid-store-zookeeper
 
 The ZooKeeper store of CosId 5 ([06-stores.md §2.4](../../docs/architecture/06-stores.md)): `RangeStore` and
-`SlotLeaseStore` on Curator. It depends on `cosid-core` and `curator-framework` (5.9) only.
+`SlotLeaseStore` on Curator. It depends on `cosid-core`, `curator-framework` (5.9.0), and patched `zookeeper` (3.10.0)
+and `guava` (33.7.2-jre) over Curator's transitives.
 
 **ZooKeeper 3.8 or later** (D27); 3.9 is the primary target, the version Curator is aligned with. CI runs the store TCK
 on both.
@@ -19,7 +20,7 @@ old versions is or will be added, and the CI `probe` jobs on 3.6 and 3.7 never b
 
 | Version | TCK result | Notes |
 |---|---|---|
-| 3.9 (primary) | pass | CI `Store ZooKeeper (3.9)`; the in-process test server is 3.9.3 |
+| 3.9 (primary) | pass | CI `Store ZooKeeper (3.9)`; Curator 5.9 aligns with 3.9 (the in-process test server runs on the module's ZooKeeper 3.10.0 dependency) |
 | 3.8 (minimum) | pass | CI `Store ZooKeeper (3.8)`; locally on `zookeeper:3.8` |
 | 3.7.2 | pass | 2026-10-26, `zookeeper:3.7`, every contract and store case (55); CI probe job |
 | 3.6.4 | pass | 2026-10-26, `zookeeper:3.6`, every contract and store case (55); CI probe job |
@@ -59,8 +60,8 @@ Through the `StoreProvider` of type `zookeeper`: either an injected, started `Cu
 | `blockUntilConnectedWait` | 10s |
 | `retry.baseSleepTime` / `retry.maxRetries` / `retry.maxSleep` | 100ms / 5 / 500ms |
 
-`StoreConfig.timeout` bounds every store operation as a whole, compare-and-set retries included; an operation that
-runs out of it fails with `StoreTimeoutException`. Directly:
+`StoreConfig.timeout` bounds every store operation as a whole, compare-and-set and `SessionExpiredException` retries
+included; an operation that runs out of it (or hits `OPERATIONTIMEOUT`) fails with `StoreTimeoutException`. Directly:
 `new ZookeeperStore(curatorFramework, timeout)`.
 
 ## Tests

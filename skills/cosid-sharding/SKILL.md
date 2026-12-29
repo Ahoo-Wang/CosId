@@ -25,9 +25,9 @@ property names.
 |---|---|---|
 | `ModCycle<T extends Number>` | fixed number of numeric nodes | exact route is `floorMod(value, divisor)` → `{prefix}{index}`; a range spanning `divisor` values or unbounded above routes to every node |
 | `IntervalTimeline` | bounded `LocalDateTime` partitions | exact values outside the effective interval throw `IllegalArgumentException`; a range not connected to it routes to no node |
-| `StandardLocalDateTimeConvertor(zone, isSecondTs, formatter)` | column values to `LocalDateTime` | `LocalDateTime`, `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDate`, `Date`, `YearMonth`, `Year`, epoch `Long`, formatted `String` |
+| `StandardLocalDateTimeConvertor(zone, isSecondTs, formatter)` | column values to `LocalDateTime` | `LocalDateTime`, `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDate`, `java.sql.Date`, `Date`, `YearMonth`, `Year`, epoch `Long`, formatted `String` (`java.sql.Time` is rejected) |
 | `SnowflakeLocalDateTimeConvertor(layout, zone[, codec])` | Snowflake `Long` or text to its issue time | `layout.unpack`; text through the codec, base 62 / 11 digits / padded by default |
-| `CachedSharding<T>` | reuse identical range results | bounded (10 000 ranges by default, emptied when full) |
+| `CachedSharding<T>` | reuse identical range results | bounded (10 000 ranges by default, emptied when full); returned range collections are shared from the cache — treat them as unmodifiable |
 
 ### Modulo Example
 

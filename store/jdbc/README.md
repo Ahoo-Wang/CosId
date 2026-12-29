@@ -79,9 +79,10 @@ use. `slot_offset integer not null default 0` came after 5.0.0-alpha.1, whose `c
 
 - with `initSchema`, the store adds it (`alter table cosid_namespace add column slot_offset integer not null default 0`;
   SQL Server: `add slot_offset …`, without `column`); existing namespaces read offset 0;
-- without, the store detects the missing column once (`DatabaseMetaData.getColumns`) and keeps working for slot offset
-  0: the offset reads as 0 and new namespaces are recorded without the column. A slot offset other than 0 then fails
-  with an `IllegalStateException` that names the `alter table` to run.
+- without, the store detects the missing column (`DatabaseMetaData.getColumns`, re-detected while absent so another
+  instance's `initSchema` is picked up) and keeps working for slot offset 0: the offset reads as 0 and new namespaces
+  are recorded without the column. A slot offset other than 0 then fails with an `IllegalStateException` that names the
+  `alter table` to run.
 
 Keys are exact, as on every other backend: range keys, namespaces and owner keys that differ only in case or in a
 trailing space are different keys. The key columns therefore use binary collations that keep trailing spaces
@@ -111,8 +112,9 @@ let it share the row of the key without it.
   losing the lowest free slot to a concurrent acquire, the store picks a random one of the other candidates. Two round
   trips for a new owner.
 - **renew**: one read of the store clock (`JdbcDialect.selectNowMillis()`), then a compare-and-set on incarnation, fence
-  and the expiry and ceiling the lease holds; if the row moved since (a renewal whose response was lost), the row is read
-  in full and the compare-and-set retried.
+  and the expiry and ceiling the lease holds; if the row moved since (a renewal whose response was lost, or MySQL /
+  MariaDB `useAffectedRows=true` returning 0 for a no-op update), the row is read in full, a verified no-op returns
+  directly, and otherwise the compare-and-set is retried.
 - **release**: read the row of the lease, then a compare-and-set on incarnation, fence, expiry and ceiling.
 - **store clock**: UTC epoch milliseconds from the database (`utc_timestamp(6)`, `clock_timestamp()`,
   `sysutcdatetime()`, `current_timestamp`); uniqueness does not depend on it (05 §3).

@@ -101,7 +101,7 @@ R0 骨架、接口冻结、4.x 基线基准
 | 3 | R2-JDBC、R2-Redis、R2-Mongo、R2-ZK、R3 | R1-C 合入(R3 还需要 R1-A、R1-B) | ✅ |
 | 4 | R3-S、R4-C | R3 合入(R4-C 还需要 R2) | ✅ |
 | 5 | R4-A、R4-B | R3-S 合入 | ✅ |
-| 6 | R5-A、R5-B | 功能冻结 | R5-B ✅;R5-A 正式门槛运行中 |
+| 6 | R5-A、R5-B | 功能冻结 | ✅ |
 
 ## 5. 进度
 
@@ -125,12 +125,12 @@ R0 骨架、接口冻结、4.x 基线基准
 | R4-A 远程服务与客户端 | ✅ 已合入 | [#1328](https://github.com/Ahoo-Wang/CosId/pull/1328) |
 | R4-B 集成适配器 | ✅ 已合入 | [#1327](https://github.com/Ahoo-Wang/CosId/pull/1327) |
 | R4-C 离线迁移工具 | ✅ 已合入 | [#1324](https://github.com/Ahoo-Wang/CosId/pull/1324) |
-| R5-A 发布门槛基准与特性验收 | 🔄 特性验收、稳定性、能力缺口、CI 发布门槛 workflow 均已合入([#1335](https://github.com/Ahoo-Wang/CosId/pull/1335)、[#1336](https://github.com/Ahoo-Wang/CosId/pull/1336)、[#1343](https://github.com/Ahoo-Wang/CosId/pull/1343));正式门槛 [run 40534275762](https://github.com/Ahoo-Wang/CosId/actions/runs/40534275762)(修复合入前的 `614d5df9`)结论 **FAIL**:8 组中 5 组回退(主要是 codec、MySQL store),D21 未满足;分析在 [#1345](https://github.com/Ahoo-Wang/CosId/pull/1345)。2026-10-28 在含全部修复的 main(`a68a0191`)上重跑:[run 40623986450](https://github.com/Ahoo-Wang/CosId/actions/runs/40623986450) | |
+| R5-A 发布门槛基准与特性验收 | ✅ 已完成:特性验收、稳定性、能力缺口、CI 发布门槛 workflow 均已合入([#1335](https://github.com/Ahoo-Wang/CosId/pull/1335)、[#1336](https://github.com/Ahoo-Wang/CosId/pull/1336)、[#1343](https://github.com/Ahoo-Wang/CosId/pull/1343));最终 5.0.0 门槛结论见 [`docs/jmh/5.0.0/report.md`](../jmh/5.0.0/report.md)(按 D50 规则 7/8 组通过,`mysql` 组 1 项组件行 `MySqlStoreBenchmark.acquire_t1` p99.9 经用户放行作为 5.0.0 例外,见 [`docs/release/5.0.0.md`](../release/5.0.0.md)) | |
 | R5-B 文档站、示例、迁移指南 | ✅ 分片 [#1330](https://github.com/Ahoo-Wang/CosId/pull/1330)、README/skills [#1338](https://github.com/Ahoo-Wang/CosId/pull/1338)、示例 [#1333](https://github.com/Ahoo-Wang/CosId/pull/1333)、文档站 [#1337](https://github.com/Ahoo-Wang/CosId/pull/1337) | |
 | D29 integrations 按依赖拆分 | ✅ 已合入 | [#1334](https://github.com/Ahoo-Wang/CosId/pull/1334) |
 | D30 server API 去掉 `/v5` 前缀 | ✅ 已合入 | [#1332](https://github.com/Ahoo-Wang/CosId/pull/1332) |
 | RC 前全面审查 | 🔄 审查完成(10 个 BLOCKER);已合入 [#1342](https://github.com/Ahoo-Wang/CosId/pull/1342)、[#1346](https://github.com/Ahoo-Wang/CosId/pull/1346)、[#1347](https://github.com/Ahoo-Wang/CosId/pull/1347)、[#1348](https://github.com/Ahoo-Wang/CosId/pull/1348)、[#1350](https://github.com/Ahoo-Wang/CosId/pull/1350)、[#1354](https://github.com/Ahoo-Wang/CosId/pull/1354)、[#1349](https://github.com/Ahoo-Wang/CosId/pull/1349)、[#1351](https://github.com/Ahoo-Wang/CosId/pull/1351)(BLOCKER 已解决 9 个:C-B1/C-B2、D-B1–B4、E-B1–B3);[#1352](https://github.com/Ahoo-Wang/CosId/pull/1352)(`0ae7c45c`)、[#1353](https://github.com/Ahoo-Wang/CosId/pull/1353)(`fa515223`)、[#1358](https://github.com/Ahoo-Wang/CosId/pull/1358)(`0873ed9e`,门槛报告不再开 PR;mongo:8.0 根因 SERVER-125742)、[#1359](https://github.com/Ahoo-Wang/CosId/pull/1359)(`f2f21f75`,D32 停机手工迁移文档)、[#1356](https://github.com/Ahoo-Wang/CosId/pull/1356)(`2c5f8d47`,Mongo range E11000 重试的确定性测试,L12 Mongo 项)已合入;B-B1 由 [#1355](https://github.com/Ahoo-Wang/CosId/pull/1355) 解决(`abb5cada`),**BLOCKER 已清零**。见 [rc-review.md](rc-review.md) | |
-| R6 发布 | ⏳ | |
+| R6 发布 | ✅ 已发布 `v5.0.0` GA(2026-10-30),后续已发布至 `v5.1.3`(2026-12-24),`main` 现为 `5.1.4-SNAPSHOT` | |
 
 后续修复(已合入):`maxBatch` 默认值 [#1317](https://github.com/Ahoo-Wang/CosId/pull/1317)、Mongo 并发 upsert 与重复身份误报 [#1316](https://github.com/Ahoo-Wang/CosId/pull/1316)、
 ZK 退避中断 [#1320](https://github.com/Ahoo-Wang/CosId/pull/1320)、ZK acquire 分配量 [#1322](https://github.com/Ahoo-Wang/CosId/pull/1322)、Redis 最低 7.0 [#1318](https://github.com/Ahoo-Wang/CosId/pull/1318)。

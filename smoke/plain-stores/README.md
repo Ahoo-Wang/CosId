@@ -10,5 +10,5 @@ through each store (Docker: Redis and ZooKeeper in Testcontainers). CI job `publ
 
 ```bash
 ./gradlew publishAllPublicationsToProjectBuildRepoRepository
-./gradlew -p smoke/plain-stores -Pcosid.version=5.0.1-SNAPSHOT -Pcosid.repo=$PWD/build/repos test
+./gradlew -p smoke/plain-stores -Pcosid.version=5.1.4-SNAPSHOT -Pcosid.repo=$PWD/build/repos test
 ```

@@ -1,17 +1,20 @@
 # Getting Started
 
-CosId 5 needs **Java 21** or later. With Spring Boot it needs **Boot 4.1.2** or later (D49); Boot 4.0.x is not supported.
+CosId 5 requires **Java 21** or later. With Spring Boot, CosId 5.1.2+ requires **Boot 4.2.1** or later (5.0.0–5.1.1
+required Boot 4.1.2+; Boot 4.0.x is not supported, D49).
 
-::: tip 5.0
-CosId 5.0 is generally available. The Java API, the `cosid.*` configuration and the storage formats and protocols are
-stable: later 5.x releases only add to them. Coming from 4.x? See [the migration guide](migration/from-4x.md) and the offline
-`cosid-migration` tool; 4.x stays in maintenance ([4.x docs](https://github.com/Ahoo-Wang/CosId/tree/4.x/documentation/docs/en)).
+::: tip CosId 5
+CosId 5 is generally available. The Java API, the `cosid.*` configuration and the storage formats and protocols are
+stable: later 5.x releases only add to them. Coming from 4.x? See [the migration guide](migration/from-4x.md) and the
+offline `cosid-migration` tool; 4.x stays in maintenance
+([4.x docs](https://github.com/Ahoo-Wang/CosId/tree/4.x/documentation/docs/en)).
 :::
 
 ## 1. Add the dependencies
 
 Every artifact has the group `me.ahoo.cosid`; `cosid-bom` aligns their versions. Add the starter and the store(s) you
-use: there is one starter, and stores are separate artifacts, the way a JPA starter needs a database driver.
+use: there is one starter, and stores are separate artifacts, the way a JPA starter needs a database driver. (If you
+only use `uuidv7` or `machine.static`, no store artifact is required.)
 
 ::: code-group
 
@@ -78,8 +81,10 @@ cosid:
 
 ## 3. Use it
 
-Every generator is a bean named after it. `long` generators (`snowflake`, `segment`) are `IdGenerator` beans;
-`CosIdRuntime` gives the text views:
+Every generator is registered as a Spring bean named after it: `IdGenerator` for `snowflake`, `segment` and `custom`
+(`default` is primary), `PartsIdGenerator` for `cosid80`, `GroupedIdGenerator` for `periodic-segment`, and
+`UuidV7Generator` for `uuidv7`. `CosIdRuntime` gives the text views (`stringGenerator(name)` for `long` generators, or
+`text(name)` for **every** strategy):
 
 ```java
 @Service
@@ -102,12 +107,13 @@ public class OrderService {
 }
 ```
 
-Fields annotated `@CosId` are filled by `runtime.filler()`, and by the MyBatis and Spring Data JDBC integrations before
-an insert: see [@CosId field filling](integrations/annotation.md).
+Fields annotated `@CosId` are filled by `runtime.filler()`, and automatically by the MyBatis and Spring Data JDBC
+integrations before an insert: see [@CosId field filling](integrations/annotation.md).
 
 ## Without Spring
 
-`CosIdRuntime` is the one assembly path; Spring only binds `cosid.*` to a `RuntimeSpec`. The same configuration in code:
+`CosIdRuntime` is the one assembly path; Spring only binds `cosid.*` to a `RuntimeSpec`. The same configuration in
+plain Java:
 
 ```java
 RuntimeSpec spec = RuntimeSpec.builder("shop")
@@ -129,16 +135,16 @@ try (CosIdRuntime runtime = CosIdRuntime.start(spec, options)) {
 }
 ```
 
-Without a client, a store opens its own connection from its options (`url`, `uri`, `connectString`).
-`close()` stops the generators, releases the slot (so the next holder can start at the last issued timestamp) and closes
-what the runtime opened. See [the runtime](concepts/runtime.md).
+Without a client, a store opens its own connection from its options (`url`, `uri`, `connectString`). `close()` stops
+the generators, releases the slot with the exact last issued timestamp (so the next holder can start right after it),
+and closes the stores and executor that the runtime opened. See [The Runtime](concepts/runtime.md).
 
 ## Next
 
-- [Layouts and codecs](concepts/layout-and-codecs.md), [the slot lease](concepts/slot-lease.md),
-  [segments](concepts/segment.md): what each strategy does and how to tune it.
-- [Choosing a backend](backends/index.md): supported versions and the preconditions of each store.
-- [Production checklist](operations/production.md) before going live.
+- [Layouts and Codecs](concepts/layout-and-codecs.md), [Machine Slot Lease](concepts/slot-lease.md),
+  [Segments and Periodic Segments](concepts/segment.md): the invariants behind each strategy and how to tune it.
+- [Choosing a Backend](backends/index.md): supported versions and durability preconditions of each store.
+- [Production Checklist](operations/production.md) before going live.
 - [Examples](https://github.com/Ahoo-Wang/CosId/tree/main/examples):
 
   | Example | Run |
@@ -146,4 +152,4 @@ what the runtime opened. See [the runtime](concepts/runtime.md).
   | `segment-jdbc` | `./gradlew :examples:segment-jdbc:bootRun` |
   | `snowflake-redis` | `REDIS_URI=redis://localhost:6379 ./gradlew :examples:snowflake-redis:bootRun` |
   | `server` (a client of cosid-server, which the compose file starts too) | `./gradlew :server:dockerImage :examples:server:bootJar && docker compose -f examples/server/compose.yaml up` |
-  | `smoke/plain-stores` (a test only, of the published Redis and ZooKeeper stores without a BOM; needs Docker) | `./gradlew publishAllPublicationsToProjectBuildRepoRepository && ./gradlew -p smoke/plain-stores -Pcosid.version=<version> -Pcosid.repo=$PWD/build/repos test` |
+  | `smoke/plain-stores` (a test only, of the published Redis and ZooKeeper stores without a BOM; needs Docker) | `./gradlew publishAllPublicationsToProjectBuildRepoRepository && ./gradlew -p smoke/plain-stores -Pcosid.version=__COSID_VERSION__ -Pcosid.repo=$PWD/build/repos test` |

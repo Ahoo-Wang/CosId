@@ -34,7 +34,7 @@ cosid:
       layout: JS_SAFE_MS
 ```
 
-Or keep 63 bits and send them as text with Jackson's [`@AsString`](integrations/jackson.md).
+Or keep 63 bits and serialize them as JSON strings with Jackson's [`@AsString`](integrations/jackson.md).
 
 ## Short text ids
 
@@ -53,10 +53,12 @@ Or keep 63 bits and send them as text with Jackson's [`@AsString`](integrations/
 ```yaml
     trace:
       strategy: snowflake
-      codec: [ { friendly: { zone: Asia/Shanghai } } ]                    # 20261027153012123-0003-0017
+      codec: [ { friendly: { zone: "+08:00" } } ]                         # 20261027153012123-0003-0017
 ```
 
-`Friendly.decode` (and `codec.decode`) reads them back; `Layout.unpack(id)` gives the parts of a numeric id.
+`codec.decode(text)` (on the generator's `IdCodec` / `Friendly`) reads them back; `layout.unpack(id)` returns the parts
+of a numeric id. If you keep only the friendly text as a key, always use a fixed offset (never a zone that observes
+daylight saving time); see [friendly text and daylight saving time](concepts/layout-and-codecs.md#friendly-text-and-daylight-saving-time).
 
 ## Business numbers with a date
 
@@ -85,12 +87,38 @@ Bill numbers that restart every day:
         - radix: { radix: 10, width: 6, pad-start: true }                # 20261027-000042
 ```
 
+Read the formatted text with `runtime.text("bill").get()`, or let `@CosId` fill a `String` field. To place the period
+after a business prefix or format it with a custom pattern such as `yyMMdd` while keeping the preset store key, use the
+`period` codec item (see [Periodic segments](concepts/segment.md)).
+
 ## More than 64 bits
 
 ```yaml
     token:
       strategy: cosid80                                                   # 44-bit ms, 20-bit node, 16-bit sequence
       codec: [ { radix: { radix: 62 } } ]
+```
+
+Read the text with `runtime.text("token").get()` (or inject `PartsIdGenerator` for `IdParts`). If you choose
+`friendly` instead of `radix` on `cosid80`, set a fixed-offset `zone` (such as `"+08:00"` or `"UTC"`): the runtime
+refuses to start `cosid80` with `friendly` in a zone that sets its clocks back.
+
+## Ids unique across services
+
+Use a [named machine](concepts/slot-lease.md#ids-unique-across-services) in a shared namespace so multiple services
+never collide on the same node slot:
+
+```yaml
+cosid:
+  namespace: ${spring.application.name}
+  machines:
+    global:
+      namespace: global-ids
+      leased: { store: cache, bits: 12 }                                  # shared pool across all participating services
+  generators:
+    global-id:
+      strategy: cosid80
+      machine: global
 ```
 
 ## Time-ordered UUIDs (no store or machine slot)
@@ -102,8 +130,10 @@ cosid:
       strategy: uuidv7                                                    # RFC 9562 UUIDv7, monotonic per instance
 ```
 
-Read as `UUID` via `UuidV7Generator.generateUuid()` (or `@CosId` `UUID` field), or as canonical 36-character text via
-`runtime.text("event-id")` (or `@CosId` `String` field).
+Read as `UUID` via `UuidV7Generator.generateUuid()` (or an `@CosId` `UUID` field), or as canonical 36-character
+lowercase text via `runtime.text("event-id").get()` (or an `@CosId` `String` field). Note that its random bits come
+from `ThreadLocalRandom`: they are unique, not cryptographically unpredictable—never use a UUIDv7 as a secret or bearer
+token.
 
 ## Second-precision ids
 
@@ -135,7 +165,7 @@ held range may get:
 
 ## No database at all
 
-A slot the deployment keeps unique, and no store:
+A slot the deployment keeps unique (such as a Kubernetes StatefulSet ordinal), and no store:
 
 ```yaml
 cosid:
@@ -150,5 +180,5 @@ cosid:
 
 ## Ids for other languages
 
-Run [cosid-server](server.md) with `cosid.server.ids.enabled: true`, and call
-`GET /ids/{generator}?count=100` with a token.
+Run [cosid-server](server.md) with `cosid.server.ids.enabled: true`, and call `GET /ids/{generator}?count=100` (for
+`long` ids) or `GET /ids/{generator}/strings?count=100` (for text ids of any strategy) with a bearer token.

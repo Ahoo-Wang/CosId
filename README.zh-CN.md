@@ -11,6 +11,7 @@
 [![codecov](https://codecov.io/gh/Ahoo-Wang/CosId/branch/main/graph/badge.svg?token=L0N51NB7ET)](https://codecov.io/gh/Ahoo-Wang/CosId)
 ![Integration Test Status](https://github.com/Ahoo-Wang/CosId/actions/workflows/integration-test.yml/badge.svg)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/Ahoo-Wang/CosId)
+<a href="https://atomgit.com/Ahoo-Wang/CosId"><img src="https://atomgit.com/Ahoo-Wang/CosId/star/new_badge.svg" alt="AtomGit G-Star" height="20px"/></a>
 
 > [中文文档](https://cosid.ahoo.me/zh/) | [English Document](https://cosid.ahoo.me/)
 
@@ -36,7 +37,7 @@
 
 | CosId | Spring Boot | Java | 分支 |
 |-------|-------------|------|------|
-| 5.x | 4.1.2+ | 21+ | `main` |
+| 5.x | 4.2.1+（5.0.0–5.1.1 为 4.1.2+） | 21+ | `main` |
 | 4.x | 4.x | 17+ | `4.x`（维护分支，只接受缺陷修复） |
 | 3.x | 4.x | 17+ | `3.x` |
 | 2.x | 3.x | 17+ | `2.x` |

@@ -40,17 +40,24 @@ shared by several services so that their ids stay apart (the 4.x `cosid.generato
 - `snowflake` (`SNOWFLAKE_MS`, the 4.x default layout) for a numeric primary key that encodes its creation time and
   needs no store call per id.
 - `segment` for dense numeric keys or business numbers; its batch size adapts to a time
-  budget (`lookahead`, default 1s), so there is no step tuning in most cases.
-- `periodic-segment` for numbers that restart every year, month or day (`20261027-000042`).
-- `cosid80` only when more than 64 bits are needed.
+  budget (`lookahead`, default 1s), averages consumption over ≥ `lookahead` windows (decaying across idle periods), and
+  caps both each reservation and the ready-queue refill target at `max-batch` so short bursts do not over-reserve.
+- `periodic-segment` for numbers that restart every year, month or day (`20261027-000042`); set `max-batch` explicitly
+  if fixed-width formatting requires a tight upper bound.
+- `cosid80` only when more than 64 bits are needed; its `friendly` codec requires a fixed-offset `ZoneId` (zones with
+  future DST fall-back are refused at startup).
 - `uuidv7` for standard, time-ordered UUIDs with no machine, store nor lease (D46); it is not a `long`, and its ids
   are no secret.
 - `custom` (`ref: <bean>`) to keep a generator of your own and have the runtime serve it (beans, `@CosId`, `describe()`).
 - JavaScript: return ids as strings by default (Jackson `@AsString` in `cosid-jackson`). Use `layout: JS_SAFE_MS` (53
   bits, 3 node bits: at most 8 slots) only when a numeric JS-safe value is required.
-- Store: reuse what the system already runs. JDBC or ZooKeeper where uniqueness must survive any failover. Redis only
-  with AOF `appendfsync always` or `WAIT` on every replica. MongoDB needs a replica set. cosid-server when applications
-  must not reach the store, or are not on the JVM.
+- Store: reuse what the system already runs. JDBC or ZooKeeper where uniqueness must survive any failover (JTA
+  `DataSource`s are unsupported on JDBC; pools with `auto-commit=false` are supported). Redis only with AOF
+  `appendfsync always` or `WAIT` covering every replica (with `WAIT`, Spring's `LettuceConnectionFactory` static
+  master/replica is supported, while direct `StatefulRedisMasterReplicaConnection`, `MultiDbClient`, and Sentinel
+  `LettuceConnectionFactory` with `ReadFrom` are refused; standalone/Sentinel Lettuce connections via `RedisClient` or
+  `options.uri` reconnect on `READONLY` and consecutive timeouts).
+  MongoDB needs a replica set. cosid-server when applications must not reach the store, or are not on the JVM.
 - `machine.static` only when the deployment guarantees a unique slot (fixed numbers, StatefulSet ordinals), with a
   `state-file` on a persistent volume.
 

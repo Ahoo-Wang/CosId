@@ -54,25 +54,33 @@ try (CosIdRuntime runtime = CosIdRuntime.start(spec, options)) {
   a state file there is no protection against a clock set back across restarts.
 - A named machine (D37): `.machine("global", MachineSpec.Leased.builder("db").namespace("global-ids").slotOffset(0).build())`
   on the `RuntimeSpec.Builder`, and `.machine("global")` on a `Snowflake` or `CosId80` builder.
-- `GeneratorSpec.CosId80.builder().codec(new PartsCodecSpec.Radix(62)).build()`,
+- `GeneratorSpec.CosId80.builder().codec(new PartsCodecSpec.Radix(62)).build()` (or
+  `new PartsCodecSpec.Friendly(ZoneOffset.ofHours(8))`: a `ZoneId` that will set clocks back is refused at startup —
+  use a fixed offset),
   `GeneratorSpec.PeriodicSegment.builder("db", Period.YEAR_MONTH_DAY, zone)
-  .codec(new GroupedCodecSpec.DatePrefix("-", List.of(new CodecSpec.Radix(10, 6, true)))).build()`.
+  .codec(new GroupedCodecSpec.DatePrefix("-", List.of(new CodecSpec.Radix(10, 6, true)))).build()`
+  (also `GroupedCodecSpec.FormattedDatePrefix(pattern, delimiter, value[, outer])` for custom text period patterns like
+  `yyMMdd` while keeping preset store keys, and `GroupedCodecSpec.ValueOnly(value)` to omit the period key).
 - `GeneratorSpec.UuidV7.builder().build()` (D46): no machine nor store; `runtime.text(name)` and
   `runtime.get(name, UuidV7Generator.class)`.
 - `GeneratorSpec.Custom.builder(reference)` / `GeneratorSpec.Instance.builder(ids)`: a `long` generator of your own.
 - `GeneratorSpec.Disabled(spec)` declares a generator without creating it.
 - A segment's `BatchPolicy.builder().step(..).initialOffset(..).lookahead(..).maxBatch(..).reserveTimeout(..)`;
-  `BatchPolicy.DEFAULT` starts a new key at 1, as 4.x did.
+  `BatchPolicy.DEFAULT` starts a new key at 1, as 4.x did. `maxBatch` bounds both each reservation and the ready-queue
+  refill target, and rate estimation averages over ≥ `lookahead` windows (decaying across idle periods) so short bursts
+  do not over-reserve.
 
 ## Reading Ids
 
-- `runtime.generator(name)` returns an `IdGenerator` (`snowflake`, `segment`); `runtime.stringGenerator(name)` returns
-  ids and codec.
+- `runtime.generator(name)` returns an `IdGenerator` (`snowflake`, `segment`, `custom`); `runtime.stringGenerator(name)`
+  returns `long` ids and codec; `runtime.text(name)` returns a `Supplier<String>` for **any** strategy (`snowflake`,
+  `segment`, `cosid80`, `periodic-segment`, `uuidv7`, `custom`).
 - `runtime.get(name, TimeBasedGenerator.class)` gives `layout()`, `slot()`, `nextParts()`;
   `runtime.get(name, PartsCodec.class)` for `cosid80`; `runtime.periodic(name)` and `runtime.get(name, GroupedCodec.class)`
   for periodic segments; `runtime.get(name, IntIdGenerator.class)` is range checked.
 - `layout.unpack(id)` gives `IdParts(time, node, seq)`; `parts.instant(layout)` the time. Every codec has `decode`.
-- `runtime.filler().fill(entity)` fills `@CosId` fields.
+- `runtime.filler().fill(entity)` fills `@CosId` fields (`long`/`Long`, `int`/`Integer`, `String`, and `java.util.UUID`
+  for `uuidv7`).
 - `IdGenerators.toInt`, `.uncertain`, `.local()`, `.uuid()`, `.lazy(...)` replace the small 4.x generator classes.
 
 ## Lifecycle
@@ -97,6 +105,11 @@ try (CosIdRuntime runtime = CosIdRuntime.start(spec, options)) {
   (node bits vs slot bits, store timeout vs reserve timeout).
 - Uniqueness of time-based ids rests on the store's window invariant (D22), never on clocks; there is no way to keep
   issuing after a lost lease.
+- Store safety guards: `JdbcStore` handles `autoCommit=false` pools by switching auto-commit for its own writes, refuses
+  `TransactionAwareDataSourceProxy` (unwrap first), and does not support JTA data sources. For `redis` with `WAIT`,
+  direct `StatefulRedisMasterReplicaConnection` and `MultiDbClient` connections are refused; standalone/Sentinel
+  connections via `RedisClient` or `options.uri` reconnect automatically on `READONLY` replies and consecutive
+  timeouts (3).
 - 4.x classes (`SnowflakeId`, `SegmentChainId`, `MachineIdDistributor`, `IdGeneratorProvider`, `IdConverter`) do not exist
   in 5.x.
 

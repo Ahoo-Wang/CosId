@@ -1,9 +1,10 @@
 # Kubernetes
 
-This page puts the pieces together for a cluster: where ids are generated, who holds the slots and ranges, how many
-slots a Deployment needs, and how a pod starts and stops without losing ids or reusing them.
+This runbook shows how to deploy CosId 5 on Kubernetes: where IDs are generated, who owns slots and ranges, how to size
+slot pools, how probes align with `acquire-timeout`, how StatefulSets handle slot identity, and how pods terminate
+without losing or repeating IDs.
 
-## The recommended architecture
+## Recommended architecture
 
 ```
 ┌──────── namespace shop ─────────┐      ┌──────── namespace cosid ────────┐
@@ -15,26 +16,28 @@ slots a Deployment needs, and how a pod starts and stops without losing ids or r
 └─────────────────────────────────┘      └─────────────────────────────────┘
 ```
 
-- **Ids are generated in the business pods**, in their own `CosIdRuntime`. An id costs no network call: a segment
-  takes values from a range it reserved, a time-based generator issues on the slot it leased.
-- **cosid-server is the authority over leases and ranges.** The business pods reach it through the `remote` store, and
-  it passes each call on to its backing store. It keeps no state, so it runs as an ordinary Deployment with two or more
-  replicas. Only it holds database credentials; the business pods need none.
-- **Each Deployment leases its slots** (`cosid.machine.leased`): a pod gets a free slot at start and releases it at
-  stop, so pods need no fixed identity.
-- **Ids unique across services** come from a [named machine](../concepts/slot-lease.md#named-machines) in a shared
+- **IDs are generated in-process inside business pods** by each pod's `CosIdRuntime`. Issuing an ID requires zero
+  network calls: segment generators draw from locally held ranges, and time-based generators issue inside their leased
+  slot window.
+- **`cosid-server` is the stateless authority over leases and ranges.** Business pods connect via the `remote` store;
+  `cosid-server` delegates each primitive call to the backing store. Run it as a stateless Deployment with two or more
+  replicas. Only `cosid-server` holds database credentials; business pods need none.
+- **Each Deployment leases slots dynamically** (`cosid.machine.leased`): a pod acquires a free slot on startup and
+  releases it on shutdown, requiring no fixed pod identity.
+- **Cross-service globally unique IDs** use a [named machine](../concepts/slot-lease.md#named-machines) in a shared
   namespace (`cosid.machines.<name>.namespace`); each service keeps its own namespace for everything else.
 
-A business pod can also use a store directly (`type: jdbc`, `redis`, …) and skip cosid-server. The server pays off when
-many services share one store, when they should not hold its credentials, or when clients in other languages call
-`/ids`.
+Business pods can also talk to a store directly (`type: jdbc`, `redis`, `mongo`, `zookeeper`) without `cosid-server`.
+Use `cosid-server` when many services share one store, when database credentials should not be distributed to every
+workload, or when non-JVM clients call `/ids`.
 
-## cosid-server
+## Deploying `cosid-server`
 
-The example backs the server with MySQL and runs it **without tokens**, which is safe only inside a network you trust
-(see [trusted networks](../server.md#trusted-networks-without-tokens)): a `ClusterIP` Service, never exposed outside the
-cluster, and a `NetworkPolicy` that admits only the application namespaces. To use tokens instead, drop
-`COSID_SERVER_AUTH_ALLOW_ANONYMOUS` and set `COSID_SERVER_AUTH_TOKENS_0` (at least 16 characters) from a Secret.
+The example below backs `cosid-server` with MySQL and enables **anonymous mode**, which is safe only inside a trusted
+cluster network (see [trusted networks](../server.md#trusted-networks-without-tokens)): a `ClusterIP` Service never
+exposed externally plus a `NetworkPolicy` admitting only labeled application namespaces. To enforce bearer tokens
+instead, remove `COSID_SERVER_AUTH_ALLOW_ANONYMOUS` and inject `COSID_SERVER_AUTH_TOKENS_0` (at least 16 characters)
+from a Secret.
 
 ```yaml
 apiVersion: v1
@@ -67,7 +70,7 @@ spec:
             - { name: COSID_STORES_MAIN_OPTIONS_PASSWORD, valueFrom: { secretKeyRef: { name: cosid-server-db, key: password } } }
             - { name: COSID_SERVER_AUTH_ALLOW_ANONYMOUS, value: "true" }
             - { name: SERVER_SHUTDOWN, value: graceful }
-          # Liveness never asks the store; readiness reserves on it (the contributor cosidServerStore), so a server whose store is down gets no calls.
+          # Liveness never touches the store; readiness probes it via cosidServerStore (2s timeout, 1s reuse).
           livenessProbe:
             httpGet: { path: /actuator/health/liveness, port: http }
             periodSeconds: 10
@@ -76,7 +79,7 @@ spec:
             periodSeconds: 5
             failureThreshold: 2
           lifecycle:
-            preStop: { sleep: { seconds: 5 } }   # let the Service drop the pod before it stops taking calls
+            preStop: { sleep: { seconds: 5 } }   # allow Service endpoints to drain before rejecting traffic
           resources:
             requests: { cpu: 250m, memory: 512Mi }
             limits: { memory: 512Mi }
@@ -89,7 +92,7 @@ spec:
   selector: { app: cosid-server }
   ports: [ { name: http, port: 8688, targetPort: http } ]
 ---
-# Only the application namespaces (labelled cosid-client=true) reach the server.
+# Admit only application namespaces carrying label cosid-client=true.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata: { name: cosid-server, namespace: cosid }
@@ -101,11 +104,11 @@ spec:
       ports: [ { port: 8688 } ]
 ```
 
-Create the tables beforehand from the [schema files](../backends/jdbc.md#schema) (`initSchema` is for development).
-The `sleep` pre-stop hook needs Kubernetes 1.30 or later;
-on older clusters use `exec: { command: [ sleep, "5" ] }`, which needs a `sleep` binary in the image.
+Create database tables ahead of time from the [schema files](../backends/jdbc.md#schema) (`initSchema` is for
+development only). Native `preStop: { sleep: ... }` requires Kubernetes 1.30+; on older clusters use
+`exec: { command: [ sleep, "5" ] }` (requires a `sleep` binary in the container image).
 
-## The application
+## Business application configuration
 
 ```yaml
 # application.yaml of order-service
@@ -117,7 +120,7 @@ spring:
 server:
   shutdown: graceful
 cosid:
-  namespace: ${spring.application.name}        # the service's own slots and range keys
+  namespace: ${spring.application.name}        # this service's own slots and range keys
   stores:
     remote:
       type: remote
@@ -127,14 +130,14 @@ cosid:
   machine:
     leased:
       store: remote
-      bits: 6                                  # 64 slots; see "How many slots" below
+      bits: 6                                  # 64 slots; see "Sizing slots and startupProbe" below
   machines:
-    global:                                    # shared with every service that issues cosid80 tokens
+    global:                                    # shared by every service issuing cosid80 tokens
       namespace: global-ids
       leased: { store: remote, bits: 10 }
   generators:
     order:   { strategy: segment, store: remote }
-    event:   { strategy: snowflake }           # on the default machine, in namespace order-service
+    event:   { strategy: snowflake }           # uses default machine in namespace order-service
     token:   { strategy: cosid80, machine: global }
 management:
   endpoint:
@@ -143,39 +146,49 @@ management:
         enabled: true
       group:
         readiness:
-          include: readinessState, cosid       # a pod that lost its slot stops taking traffic
+          include: readinessState, cosid       # stop routing traffic to a pod that lost its slot
 ```
 
-`/actuator/health/cosid` is `DOWN` when a machine lost its lease and could not acquire one again: its time-based
-generators then fail fast with `SlotLostException`. In the readiness group it takes such a pod out of the Service
-until it holds a slot again. Leave it out of liveness: a restart does not bring the store back.
+`/actuator/health/cosid` reports `DOWN` whenever a started machine lost its lease and has not re-acquired one (its
+time-based generators fail fast with `SlotLostException`). Including `cosid` in the `readiness` group removes the
+affected pod from the Service until `LeaseKeeper` acquires a new slot. **Never** add `cosid` to `liveness`: restarting
+the pod will not restore an unreachable store.
 
-### Ids unique across services
+### Cross-service globally unique IDs
 
-Every service that issues `token` ids declares the same `cosid.machines.global` block: the same `namespace`, store,
-`bits`, `tolerance` and `slot-offset`. The first runtime to use `global-ids` records them, and a runtime with other
-values fails at start. Segments and the default machine stay in each service's own namespace, so the services do not
-share range keys or slots there. Clients that issue few ids, or that are not on the JVM, can call cosid-server's `/ids`
-instead (`cosid.server.ids.enabled`).
+Every service issuing `token` IDs declares the exact same `cosid.machines.global` settings (`namespace`, `bits`,
+`tolerance`, `slot-offset`). The first runtime to initialize `global-ids` records that metadata in the store; any
+runtime configured with different values fails startup with `NamespaceMismatchException`. Segments and the default
+machine stay isolated in each service's own namespace. Low-volume or non-JVM clients can call `cosid-server`'s `/ids`
+endpoint (`cosid.server.ids.enabled: true`) instead.
 
-## How many slots
+## Sizing slots and `startupProbe`
 
-A leased slot stays taken while its pod lives and, after a pod is killed without releasing it, until its lease expires
-(`ttl + tolerance`, 31s by default). Size `bits` for the **peak**:
+A leased slot remains occupied while its pod runs and, if the pod is killed without releasing it (`SIGKILL`), until its
+lease expires (`ttl + tolerance`, `31s` by default). Size `bits` for **peak concurrent occupancy**:
 
 ```
-slots needed ≥ max replicas (the HPA's maxReplicas, or replicas)
+slots needed ≥ max replicas (HPA maxReplicas, or spec.replicas)
              + maxSurge of a rolling update
-             + pods killed within the last ttl + tolerance (crash loops, evictions)
+             + pods killed within the last (ttl + tolerance)
 ```
 
-Then take the next power of two with room to spare. A Deployment of up to 20 replicas with `maxSurge: 25%` needs 25
-slots at a rolling update; `bits: 6` (64) leaves room for crashes. For a shared namespace such as `global-ids`, add up
-the peaks of **all** the services in it. `bits` must fit the layout's node bits (10 for `SNOWFLAKE_MS`, 20 for
-cosid80). When every slot is taken, a starting pod waits up to `acquire-timeout` (the `ttl`) and then fails its start:
-give the startup probe at least that long.
+Choose the next power of two with headroom. For example, a Deployment scaling up to 20 replicas with `maxSurge: 25%`
+needs 25 slots during rollouts; `bits: 6` (64 slots) absorbs crash loops and evictions. For a shared namespace such as
+`global-ids`, sum the peaks of **all** services sharing it. Always keep `slot-offset + 2^bits ≤ 2^layout.nodeBits` (10
+node bits for `SNOWFLAKE_MS`, 20 for `COSID_80`).
 
-## The Deployment
+### Aligning `acquire-timeout` with `startupProbe`
+
+When all `2^bits` slots are held at startup, `LeaseKeeper.start()` retries until `acquire-timeout` (default: `ttl`,
+`30s`) and then fails startup. If a pod starts multiple leased machines (such as `cosid.machine` plus
+`cosid.machines.global`), they acquire sequentially, so worst-case wait is the sum of their `acquire-timeout` values.
+
+Set the Kubernetes `startupProbe` budget (`initialDelaySeconds + periodSeconds × failureThreshold`) strictly **greater
+than** normal JVM/Spring boot time plus the total `acquire-timeout` across all started leased machines; otherwise
+Kubernetes kills the pod while it is legitimately waiting for an expiring slot to become free.
+
+## Application Deployment
 
 ```yaml
 apiVersion: apps/v1
@@ -190,7 +203,7 @@ spec:
   template:
     metadata: { labels: { app: order-service } }
     spec:
-      # preStop (5s) + graceful shutdown phase (20s) + the slot release (one store call, at most its 2s timeout), with room.
+      # preStop (5s) + graceful shutdown (20s) + slot releases (up to 2 attempts × 2s store timeout per machine) + margin
       terminationGracePeriodSeconds: 40
       containers:
         - name: order-service
@@ -199,7 +212,7 @@ spec:
           startupProbe:
             httpGet: { path: /actuator/health/liveness, port: http }
             periodSeconds: 5
-            failureThreshold: 12                # 60s: past acquire-timeout (30s) while all slots are held
+            failureThreshold: 16                # 80s: exceeds boot time + acquire-timeout (30s × 2 machines = 60s)
           livenessProbe:
             httpGet: { path: /actuator/health/liveness, port: http }
           readinessProbe:
@@ -209,36 +222,76 @@ spec:
             preStop: { sleep: { seconds: 5 } }
 ```
 
-The namespace `shop` carries the label `cosid-client: "true"` so that the `NetworkPolicy` above admits it.
+Label the `shop` namespace with `cosid-client: "true"` so the `cosid-server` `NetworkPolicy` admits traffic from it.
 
-## Stopping a pod
+## Graceful shutdown (`SIGTERM` → `release`)
 
-On `SIGTERM` the pod goes through these steps, all within `terminationGracePeriodSeconds`:
+On `SIGTERM`, the pod executes these steps sequentially within `terminationGracePeriodSeconds`:
 
-1. `preStop` sleeps while the endpoint is removed from the Service, so no new request arrives at a closing pod.
-2. Spring's graceful shutdown lets the requests in flight finish (`spring.lifecycle.timeout-per-shutdown-phase`).
-3. The context closes the `CosIdRuntime`: generators stop, then each machine **releases its slot with the exact last
-   issued timestamp**, then the stores close.
+1. **`preStop` sleeps** while Kubernetes removes the pod IP from Service endpoints, stopping new inbound traffic.
+2. **Spring graceful shutdown** drains in-flight HTTP/RPC requests (`spring.lifecycle.timeout-per-shutdown-phase`).
+3. **`CosIdRuntime.close()`** closes in strict reverse dependency order:
+   - Time-based generators enter their terminal state first (locking in their exact last issued timestamp), followed by
+     segment and other generators.
+   - Each machine releases its slot in reverse start order with the exact largest timestamp its generators issued
+     (`LeaseKeeper` retries a failed release once, taking at most `2 × store.timeout` per leased machine; `StaticSlot`
+     fsyncs the timestamp to `state-file`).
+   - Stores close in reverse open order, and the internal virtual-thread executor terminates.
 
-A released slot is free at once, and its next holder starts right after the last timestamp. If the grace period runs
-out first, Kubernetes sends `SIGKILL`: ids stay unique, but the slot stays taken until its lease expires (up to
-`ttl + tolerance`), which is what the "pods killed" term of the slot count is for. Keep the grace period above the sum
-of the steps, as in the example.
+A cleanly released slot is reusable immediately, with the next holder starting strictly after the last issued timestamp.
+If `terminationGracePeriodSeconds` expires early, Kubernetes sends `SIGKILL`: uniqueness is still preserved, but the
+slot remains unavailable until `ttl + tolerance` elapses. Always size:
 
-## StatefulSets
+```
+terminationGracePeriodSeconds > preStop + timeout-per-shutdown-phase + (2 × store.timeout × leased_machines) + margin
+```
 
-A StatefulSet's pods have stable ordinals. Use one as the `preferred-slot` of a leased machine
-(`preferred-slot: ${POD_ORDINAL:}`, with `POD_ORDINAL` from the `apps.kubernetes.io/pod-index` label through the
-Downward API): the lease still guards it, and a pod that finds its slot taken gets another one. A
-[static slot](../concepts/slot-lease.md#static-slots) (`cosid.machine.static`) skips the store altogether, but then
-the StatefulSet alone keeps slots unique, and `state-file` must be on a persistent volume.
+## StatefulSets: `preferred-slot` vs `machine.static` + PVC `state-file`
+
+StatefulSet pods have stable ordinals exposed via the `apps.kubernetes.io/pod-index` label (Kubernetes 1.28+). Choose
+between leased slots with `preferred-slot` (recommended) and static slots with a persistent `state-file`:
+
+| Mode | Uniqueness Guard | Clock Regression Across Restarts | Behavior on Pod Crash / Force-Delete |
+|---|---|---|---|
+| `cosid.machine.leased` + `preferred-slot: ${POD_ORDINAL:}` **(Recommended)** | Store-side lease + monotonic time window | Protected by store slot `floor` | If the preferred slot is still held after a hard kill, the pod immediately leases another free slot; zero risk of duplicate IDs even on force-delete |
+| `cosid.machine.static` + PVC `state-file` | **StatefulSet ordinal exclusivity alone** (no store calls) | Protected only when `state-file` resides on a per-pod PVC (`volumeClaimTemplates`) | **Danger:** force-deleting a pod on a partitioned node can run two pods with the same ordinal simultaneously, violating uniqueness; losing the PVC removes clock-regression protection |
+
+Expose the ordinal via the Downward API:
+
+```yaml
+env:
+  - name: POD_ORDINAL
+    valueFrom:
+      fieldRef:
+        fieldPath: metadata.labels['apps.kubernetes.io/pod-index']
+```
+
+Then configure the leased preferred slot (empty fallback allows the same config to run outside a StatefulSet):
+
+```yaml
+cosid:
+  machine:
+    leased:
+      store: remote
+      bits: 6
+      preferred-slot: ${POD_ORDINAL:}
+```
+
+If you still choose [static slots](../concepts/slot-lease.md#static-slots) (`cosid.machine.static`), mount a per-pod
+PersistentVolumeClaim via `volumeClaimTemplates` and point `cosid.machine.static.state-file` inside that volume so the
+fsynced window ceiling survives container restarts.
 
 ## Checklist
 
-- [ ] cosid-server: two or more replicas, `ClusterIP` only; tokens, or `allow-anonymous` with a `NetworkPolicy`.
-- [ ] Readiness probes: the server's `/actuator/health/readiness` (asks the store); the application's readiness group
-      includes `cosid`.
-- [ ] `bits` covers peak replicas + surge + recently killed pods; the same `bits` for every service of a shared namespace.
-- [ ] `terminationGracePeriodSeconds` > `preStop` + shutdown phase + store timeout.
-- [ ] Startup probe longer than `acquire-timeout`.
-- [ ] The rest of the [production checklist](production.md).
+- [ ] `cosid-server`: two or more replicas, `ClusterIP` only; bearer tokens (≥ 16 chars), or `allow-anonymous` paired
+  with a strict `NetworkPolicy`.
+- [ ] Readiness probes: `cosid-server` uses `/actuator/health/readiness` (`cosidServerStore`); business apps include
+  `cosid` in `readiness` and never in `liveness`.
+- [ ] `bits` covers peak replicas + `maxSurge` + recently killed pods; all services sharing a namespace use identical
+  `bits`, `tolerance`, and `slot-offset`.
+- [ ] `startupProbe` budget exceeds boot time + sum of `acquire-timeout` across all started leased machines.
+- [ ] `terminationGracePeriodSeconds` > `preStop` + `timeout-per-shutdown-phase` + `(2 × store.timeout × leased_machines)`
+  + margin.
+- [ ] StatefulSets: prefer `leased` + `preferred-slot: ${POD_ORDINAL:}`; if using `machine.static`, mount `state-file`
+  on a per-pod PVC and never force-delete partitioned pods.
+- [ ] Complete the remaining items in the [production checklist](production.md).

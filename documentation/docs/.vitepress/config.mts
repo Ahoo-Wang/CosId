@@ -37,7 +37,7 @@ function injectVersion(dir: string) {
 }
 
 let hostname = 'https://cosid.ahoo.me/';
-if (SITE_BASE == '/wow/') {
+if (SITE_BASE == '/cosid/') {
     hostname = 'https://ahoowang.gitee.io/cosid/'
 }
 
@@ -103,7 +103,7 @@ let userConfig = defineConfig({
         },
     },
     vite: {
-        plugins: [llmstxt({workDir: 'en', ignoreFiles: ['index.md']})]
+        plugins: [llmstxt({workDir: 'en', ignoreFiles: ['index.md', 'reference/blog/**']})]
     },
     markdown: {
         config(md) {

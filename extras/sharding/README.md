@@ -6,13 +6,13 @@ and which ones a range query must visit. The module depends on `cosid-core` alon
 
 | Type | What it does |
 |---|---|
-| `ModCycle<T extends Number>` | `value mod divisor` → `{prefix}{index}`; a range visits the nodes it covers (all of them once it spans `divisor` values) |
+| `ModCycle<T extends Number & Comparable<T>>` | `Math.floorMod(value.longValue(), divisor)` → `{prefix}{index}`; a range visits the nodes it covers (all of them once it spans `divisor` values); handles `BigInteger` and `BigDecimal` ranges without truncating to `long` |
 | `IntervalTimeline` | time intervals of an `IntervalStep` (`ChronoUnit` × amount) over an effective `ShardingRange<LocalDateTime>` → `{prefix}{suffix}`, the suffix formatted by a `DateTimeFormatter` |
-| `CachedSharding<T>` | caches the range results of another `Sharding`; bounded (`DEFAULT_MAXIMUM_SIZE` 10 000 ranges) |
-| `StandardLocalDateTimeConvertor` | `LocalDateTime`, `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDate`, `Date`, `YearMonth`, `Year`, epoch `Long` (milliseconds or seconds) and formatted `String` → `LocalDateTime` |
-| `SnowflakeLocalDateTimeConvertor` | a Snowflake id (`Long`, or text through an `IdCodec`, base 62 by default) → the `LocalDateTime` it was issued, via `Layout.unpack` |
+| `CachedSharding<T>` | caches the range results of another `Sharding`; bounded (`DEFAULT_MAXIMUM_SIZE` 10 000 ranges, cleared when full so lookups take no lock) |
+| `StandardLocalDateTimeConvertor` | `LocalDateTime`, `ZonedDateTime`, `OffsetDateTime`, `Instant`, `LocalDate`, `java.sql.Date` (midnight), `Date`, `YearMonth`, `Year`, epoch `Long` (milliseconds or seconds) and formatted `String` → `LocalDateTime` (`java.sql.Time` is rejected) |
+| `SnowflakeLocalDateTimeConvertor` | a Snowflake id (`Long`, or text through an `IdCodec`, `RADIX62_PAD_START` by default) → the `LocalDateTime` it was issued, via `Layout.unpack` |
 | `ShardingRange<C>`, `BoundType` | the range a range query asks for |
-| `ExactCollection<E>` | the fixed-size node collection the algorithms return |
+| `ExactCollection<E>` | the fixed-size, unmodifiable node collection the algorithms return |
 
 ```java
 ModCycle<Long> orders = new ModCycle<>(4, "t_order_");
@@ -33,5 +33,6 @@ logs.sharding(issued.toLocalDateTime(snowflakeId));    // t_log_202610
   porting code is a rename. The value type is bounded by `Comparable<? super T>`.
 - `SnowflakeLocalDateTimeConvertor(Layout, ZoneId[, IdCodec])` replaces the constructor taking a
   `SnowflakeIdStateParser`; the zone is explicit.
-- `CachedSharding` empties its cache once it reaches the maximum size (4.x: a Guava LRU cache), so lookups take no lock.
+- `CachedSharding` empties its cache once it reaches the maximum size (4.x: a Guava LRU cache), so lookups take no lock;
+  returned collections are shared and must be treated as unmodifiable.
 - Guava, Lombok and the error-prone annotations are gone.

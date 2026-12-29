@@ -3,9 +3,25 @@
 `cosid-store-tck` holds the contracts every store passes, an in-memory store, and test tools. Use it to test a custom
 `StoreProvider`, a new `JdbcDialect`, or your application without a database.
 
-```kotlin
-testImplementation("me.ahoo.cosid:cosid-store-tck")
+::: code-group
+
+```kotlin [Gradle (Kotlin)]
+dependencies {
+    testImplementation(platform("me.ahoo.cosid:cosid-bom:__COSID_VERSION__"))
+    testImplementation("me.ahoo.cosid:cosid-store-tck")
+}
 ```
+
+```xml [Maven]
+<dependency>
+    <groupId>me.ahoo.cosid</groupId>
+    <artifactId>cosid-store-tck</artifactId>
+    <version>__COSID_VERSION__</version>
+    <scope>test</scope>
+</dependency>
+```
+
+:::
 
 ```java
 class MyRangeStoreTest extends RangeStoreContract {
@@ -20,19 +36,21 @@ class MySlotLeaseStoreTest extends SlotLeaseStoreContract {
 
 | Area | Cases |
 |---|---|
-| ranges | the first range starts at `initialOffset`; one of concurrent first creations wins; N threads × M store instances never overlap and increase strictly; values above 2^53 exact; `RangeExhaustedException` at the end; sealed keys fail and keep their value; one connection reserving different keys (no stale `last_insert_id`) |
-| lease basics | the slot choice order (idempotent, preferred, sticky, lowest); `Exhausted`; the `limit` boundary |
-| safety | after a takeover `floor ≥` the previous final `ceiling`; after a release `floor ≥ lastIssued`; `ceiling` and `next_floor` monotonic; the same key with another incarnation is never taken over; an expired holder's renew and release fail; renewals are idempotent |
+| ranges | the first range starts at `initialOffset`; one of concurrent first creations wins; N threads × M store instances never overlap and increase strictly; values above 2^53 stay exact; `RangeExhaustedException` on overflow; sealed keys fail and keep their value (`@OptionalCapability`); one connection reserving different keys stays independent (no stale `last_insert_id`); longest portable key (255 UTF-16 code units, non-ASCII) and dotted generator names stay distinct |
+| lease basics | the slot choice order (idempotent, preferred, sticky, lowest); `duplicateOwnerKey` flagging; `Exhausted`; the `limit` boundary |
+| safety | after a takeover `floor ≥` the previous final `ceiling`; after a release `floor ≥ lastIssued`; `ceiling` and `next_floor` monotonic; the same key with another incarnation never takes over; an expired holder's renew and release fail; renewals are idempotent |
 | clock | `storeNow` comes from the store; `expiresAt − storeNow == ttl` from the same write |
 | concurrency | N clients acquiring in one namespace get distinct slots |
-| metadata | other namespace parameters are refused |
+| metadata | mismatched `limit` / `tolerance` and mismatched `slotOffset` are refused; longest portable namespace and owner key are stored accurately |
 
 Also in the module:
 
 - `InMemoryStore` passes every contract; the core and Spring tests use it, and so can yours. It is not registered as a
   `StoreProvider`: create it directly, or return it from your own provider passed to `RuntimeOptions.storeProvider(...)`.
-- `ManualClock` drives the store clock in tests.
-- Fault injection wrappers add latency, timeouts, and lost responses that are replayed.
+- `ManualClock` drives the store clock in tests (override `SlotLeaseStoreContract.storeClock()` when the backend's clock
+  is controllable).
+- Fault injection wrappers (`FaultyRangeStore`, `FaultySlotLeaseStore`, `FaultInjector`, and `Fault.Delay` /
+  `Fault.Fail` / `Fault.LoseResponse`) inject latency, errors, and lost responses that are replayed.
 - `ContractsRan` reads JUnit XML reports and fails when contract cases were skipped. Every CosId backend runs it in
   `check`, so a CI job without its database cannot pass silently.
 

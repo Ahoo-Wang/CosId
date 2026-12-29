@@ -42,11 +42,11 @@ request the jobs its changes reach, and everything on `main` and nightly; its la
 
 ## Branching model
 
-- `main` is the 5.x line (CosId 5.0, Java 21, Spring Boot 4.1.2+): the default branch, always releasable.
+- `main` is the 5.x line (CosId 5.x, Java 21, Spring Boot 4.2.1+): the default branch, always releasable.
 - `4.x` is the 4.x maintenance branch: bug fixes only, never merged into `main`. Older lines live on `3.x`, `2.x`
   (Spring Boot 3) and `1.x` (Spring Boot 2 / Java 8).
 - The documentation site is built from release tags, so the 4.x site stays buildable from its own tags.
-- Work on a short-lived topic branch (for example `fix/segment-overflow` or `feat/proxy-auth`) created from
+- Work on a short-lived topic branch (for example `fix/segment-overflow` or `feat/server-auth`) created from
   `main`, or from the maintenance branch you target. Keep it focused on one change.
 - Pull requests are squash-merged, so the pull request title becomes the commit message on `main`.
 
@@ -113,7 +113,7 @@ CosId follows [Semantic Versioning](https://semver.org/):
 
 A release is cut by a maintainer:
 
-1. Bump `version=` in `gradle.properties` with a `chore(release): bump version to x.y.z` pull request.
+1. Bump `version=` in `gradle.properties` with a `chore(release): prepare x.y.z` pull request.
 2. Create a GitHub release with the tag `vx.y.z` on that commit. The release notes are generated from the
    pull request labels (see `.github/release.yml`).
 3. Publishing the release runs `package-deploy.yml`, which first checks that the tag matches

@@ -4,8 +4,10 @@
 
 # ShardingSphere Integration with CosId
 
-::: warning A 4.x article
-This article describes CosId 4.x and ShardingSphere's CosId algorithms of that time. For CosId 5, see [Sharding Algorithms](../../guide/integrations/sharding.md) and [migrating from 4.x](../../guide/migration/from-4x.md).
+::: warning Historical CosId 1.x / 4.x Archive
+This article is preserved for historical reference only. It describes CosId 1.x / 4.x APIs and configuration that were **removed in CosId 5.x** (including `IdGeneratorProvider`, `__share__`, and `cosid-shardingsphere` YAML).
+
+If you are using **CosId 5.x**, see [Sharding Algorithms](/guide/integrations/sharding) and [Migrating from 4.x](/guide/migration/from-4x) instead.
 :::
 
 ## Background
@@ -275,4 +277,4 @@ We recommend using the IntelliJ IDEA plugin *Diagrams* to generate source code l
 
 - ShardingSphere Official Documentation: <https://shardingsphere.apache.org/document/current/cn/overview/>
 - IntelliJ IDEA: <https://www.jetbrains.com/help/idea/class-diagram.html>
-- CosId-ShardingSphere: <https://cosid.ahoo.me/guide/integrations/shardingsphere.html>
+- CosId 5 Sharding Algorithms: [Sharding Algorithms](/guide/integrations/sharding)

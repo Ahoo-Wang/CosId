@@ -9,7 +9,7 @@ Produce the smallest configuration for one chosen strategy and store. Do not ena
 
 ## Workflow
 
-1. Confirm compatibility: **CosId 5.x needs Java 21+ and Spring Boot 4.1.2+ (not 4.0.x).** CosId 4.x (Java 17) is a different
+1. Confirm compatibility: **CosId 5.1.2+ needs Java 21+ and Spring Boot 4.2.1+ (5.0.0–5.1.1 needed 4.1.2+; 4.0.x is not supported, D49).** CosId 4.x (Java 17) is a different
    configuration model on the `4.x` branch; to move a 4.x application, use the offline `cosid-migration` tool (plan,
    apply, verify, `config`), never a mixed fleet.
 2. Confirm the strategy. Use `$cosid-strategy-guide` only when it is undecided.
@@ -98,7 +98,12 @@ cosid:
 ```
 
 State the Redis precondition every time: uniqueness needs acknowledged writes to survive (AOF `appendfsync always`, or
-`WAIT` covering every replica), and `maxmemory-policy noeviction`.
+`WAIT` covering every replica), and `maxmemory-policy noeviction`. With `WAIT` enabled, Spring's
+`LettuceConnectionFactory` with `RedisStaticMasterReplicaConfiguration` is supported (its native client is watched),
+while direct `StatefulRedisMasterReplicaConnection` (or a master/replica connection from a non-`LettuceConnectionFactory`
+factory), `MultiDbClient`, and Sentinel `LettuceConnectionFactory` with `ReadFrom` are refused (they cannot detect a
+connection drop during `WAIT`). Standalone and Sentinel Lettuce connections opened via `RedisClient` or `options.uri`
+automatically reconnect on `READONLY` replies and consecutive command timeouts (threshold 3).
 
 ### Static slot (no store)
 
@@ -166,31 +171,42 @@ cosid:
 ## Codec Lists
 
 Applied in order. The first item turns the id into text (`radix`, `friendly`, `custom`); without one the text is
-decimal. `prefix`, `suffix` and `date-prefix` wrap it. A periodic segment's first item must be `date-prefix`.
+decimal. `prefix`, `suffix` and `date-prefix` wrap it. For `periodic-segment`, either start with `date-prefix` (period
+first) or place a `period: { enabled, delimiter, pattern }` item where the period key belongs (items before `period`
+encode the value, items after it decorate the period-prefixed text; `pattern` such as `yyMMdd` formats only the text
+while store keys keep the preset format; `enabled: false` omits the period and disables decoding).
 
 ## Consume Generators Safely
 
-- Inject by name: `@Qualifier("order") IdGenerator` (`snowflake`, `segment`), `PartsIdGenerator` (`cosid80`),
-  `GroupedIdGenerator` (`periodic-segment`). An unqualified `IdGenerator` is `default`.
-- Text: `runtime.stringGenerator("order").generate()`, `runtime.get("token", PartsCodec.class)`,
-  `runtime.get("bill", GroupedCodec.class)`.
+- Inject by name: `@Qualifier("order") IdGenerator` (`snowflake`, `segment`, `custom`), `PartsIdGenerator` (`cosid80`),
+  `GroupedIdGenerator` (`periodic-segment`), or `UuidV7Generator` (`uuidv7`). An unqualified `IdGenerator` is `default`.
+  Generator bean definitions carry their generic `targetType` (`GeneratorBean<T>`) so Spring AOT and native image
+  processing resolve types without eagerly starting `CosIdRuntime`.
+- Text: `runtime.text(name).get()` works for every strategy; `runtime.stringGenerator("order").generate()` for `long`
+  generators with a codec; `runtime.get("token", PartsCodec.class)` / `runtime.get("bill", GroupedCodec.class)` for
+  parts or grouped encoding/decoding.
 - Do not create generators yourself next to the runtime: one runtime per context owns the slot and the stores.
 - Add or change generators in code with a `static @Bean RuntimeSpecCustomizer` (no dependencies). Generators are fixed
   at start-up; `disabled: true` declares one without creating it.
 
 ## `@CosId` Boundary
 
-`@CosId("name")` on a `long`/`Long`/`int`/`Integer`/`String` field is filled by `IdFiller` when unset (`≤ 0`, null,
-empty). `cosid-mybatis` fills before INSERT (`cosid.mybatis.enabled`, default true; `list-key`, default `list`).
-`cosid-spring-data-jdbc` fills before convert, and is off by default (`cosid.jdbc.enabled`). Elsewhere call the
-`IdFiller` bean.
+`@CosId("name")` on a `long`/`Long`/`int`/`Integer`/`String`/`java.util.UUID` (`uuidv7` only) field is filled by
+`IdFiller` when unset (`≤ 0`, null, empty). `cosid-mybatis` fills before INSERT (`cosid.mybatis.enabled`, default true;
+`list-key`, default `list`). `cosid-spring-data-jdbc` fills before convert, and is off by default (`cosid.jdbc.enabled`).
+Elsewhere call the `IdFiller` bean.
 
 ## Operational Rules
 
-- Every instance of an application uses the same `cosid.namespace`, `bits` and `tolerance`; a mismatch is refused
-  (`NamespaceMismatchException`).
+- Every instance of an application uses the same `cosid.namespace`, `bits`, `tolerance`, and `slot-offset`; a mismatch
+  is refused (`NamespaceMismatchException`).
 - `bits` must cover the peak instance count, including a rolling update's surge.
-- Store `timeout` ≤ segment `reserve-timeout`.
+- Store `timeout` ≤ segment `reserve-timeout`. Set `max-batch` explicitly on fixed-width periodic segments if you want
+  a hard upper bound per reservation and ready-queue refill target; `BatchSizer` measures rate over ≥ `lookahead`
+  windows and decays across idle periods so short bursts do not over-reserve.
+- JDBC: connection pools with `auto-commit=false` are supported (the store commits its own writes); the starter unwraps
+  `TransactionAwareDataSourceProxy` automatically, while JTA data sources are unsupported (a rolled-back caller
+  transaction can duplicate IDs).
 - Uniqueness of time-based ids does not depend on clocks (D22); skew beyond `tolerance` only pauses issuing. Run NTP.
 - Shut down with SIGTERM: a clean close releases the slot with the exact last timestamp.
 - There is no option to keep issuing after the lease is lost.

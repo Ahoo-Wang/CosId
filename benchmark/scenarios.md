@@ -109,8 +109,8 @@ their runners, then each group's comparison), `baseline-4x.json`, `v5.json`, the
 (the 4.1.1 side alone), uploaded as the `release-gate-report` artifact. The verdict and every group's comparison are
 written to the job summary of the run, and the markdown alone (`report.md`, `baseline-4x.md`, without the raw JSON) is
 the `release-gate-summary` artifact. The report is evidence, kept with the run: the workflow commits nothing and opens
-no PR. To keep a result in the repository, commit the summary by hand (`report.md` to `docs/jmh/5.0/`,
-`baseline-4x.md` to `docs/jmh/4.1.1/release-ci.md`, the clean 4.1.1 baseline, L1) and link the run. A FAIL row is
+no PR. To keep a result in the repository, commit the summary by hand (for example `report.md` and `baseline-4x.md`
+under `docs/jmh/<version>/`, as in `docs/jmh/5.0.0/`) and link the run. A FAIL row is
 reported the same way: investigate it, fix a real regression, and run the gate again.
 
 A push to a `release-gate-check/**` branch runs the same pipeline with smoke settings and re-runs every row

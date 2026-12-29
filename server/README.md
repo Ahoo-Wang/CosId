@@ -26,12 +26,15 @@ Keys and namespaces travel in the JSON body, never in the path. Errors are `{cod
 
 A lease is `{namespace, slot, ownerKey, incarnation, fence, expiresAt, floor, ceiling, storeNow}`. Renew and release
 also accept the lease's `expiresAt`, `floor`, `ceiling` and `storeNow`, and the client sends them. Without a generator in
-the path, the id endpoints use the one named `default` (the 4.x share).
+the path, the id endpoints use the one named `default` (the 4.x share); a disabled generator answers
+`409 generator_disabled`. The range key `cosid-server/readiness` is reserved for server readiness: `/ranges:reserve` and
+`/ranges:seal` reject it with `403 forbidden`.
 
-Other statuses: `400 bad_request` (a missing field, a bad character set or length, a value past a limit), `401`, `403`,
-`429 too_many_keys` / `too_many_namespaces`, `503 busy` with `Retry-After: 1`, `504 store_timeout`, `500 store_error`.
-Failures of the backing store answer a generic message; their details go to the log. Every response carries
-`Cache-Control: no-store`.
+Other statuses: `400 bad_request` (a missing field, a bad character set or length, a value past a limit, invalid JSON,
+or a `.` / `..` path segment), `401 unauthorized`, `403 forbidden`, `404 not_found`, `405 method_not_allowed`,
+`429 too_many_keys` / `too_many_namespaces`, `501 unsupported`, `503 busy` with `Retry-After: 1`, `504 store_timeout`,
+`500 store_error`. Failures of the backing store answer a generic message; their details go to the log. Every response
+carries `Cache-Control: no-store`.
 
 ## Configuration (`cosid.server.*`)
 
@@ -39,9 +42,9 @@ Failures of the backing store answer a generic message; their details go to the 
 |---|---|---|
 | `store` | the only store | the backing store among `cosid.stores` |
 | `auth.tokens` | — | tokens that may use everything |
-| `auth.clients[i].{name, token, namespaces, key-prefixes}` | — | tokens limited to slot namespaces, range keys whose first segment is one of the namespaces, or range keys with one of the prefixes; `*` allows every namespace; the id endpoints need `cosid.namespace`. A client with a named machine leases its slot in the machine's own namespace, so list both, such as `[order-service, global-ids]`, or it gets `403` |
-| `auth.allow-anonymous` | `false` | without any token, the server **refuses to start** unless this is set; tokens shorter than 16 characters or holding `${` (an unresolved placeholder) are refused too. Anonymous opens **everything** to every caller, Actuator's `cosid` endpoint included: only on a trusted network (a `ClusterIP` Service behind a `NetworkPolicy`, no Ingress); see the guide |
-| `auth.public-paths` | `/actuator/health`, `/actuator/health/**` | path patterns that need no token |
+| `auth.clients[i].{name, token, namespaces, key-prefixes}` | — | tokens limited to slot namespaces, range keys whose first segment is one of the namespaces, or range keys with one of the prefixes (at least one of `namespaces` or `key-prefixes` is required; blank or `${` entries are refused); `*` allows every namespace; the id endpoints need `cosid.namespace`. A client with a named machine leases its slot in the machine's own namespace, so list both, such as `[order-service, global-ids]`, or it gets `403` |
+| `auth.allow-anonymous` | `false` | without any token, the server **refuses to start** unless this is set; blank or duplicate tokens, tokens shorter than 16 characters (trimmed), or tokens holding `${` (an unresolved placeholder) are refused too. Anonymous opens **everything** to every caller, Actuator's `cosid` endpoint included: only on a trusted network (a `ClusterIP` Service behind a `NetworkPolicy`, no Ingress); see the guide |
+| `auth.public-paths` | `/actuator/health`, `/actuator/health/**` | path patterns that need no token; the default patterns follow `spring.mvc.servlet.path` automatically, while custom patterns are matched as written |
 | `docs.public` | `false` | adds the springdoc paths (`/swagger-ui.html`, `/swagger-ui/**`, `/v3/api-docs`, `/v3/api-docs/**`, `/v3/api-docs.yaml`, following `springdoc.*.path`) to the public paths, on top of `auth.public-paths`, so a browser shows Swagger UI without a token; its "Try it out" calls still need one (Authorize), and Actuator still needs a token of `tokens` |
 | `limits.min-ttl` / `max-ttl` | `100ms` / `1h` | the lease ttl range |
 | `limits.max-tolerance` | `1m` | |

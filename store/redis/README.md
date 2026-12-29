@@ -25,7 +25,7 @@ is strict, prefer the JDBC or ZooKeeper store. For the same reason the keys must
 | `RedisScripts` | uses it as it is, `WAIT` included (the Spring Data adapter) |
 | `RedisClient` / `RedisClusterClient` | opens a connection of its own on it, and closes that connection only |
 | `StatefulRedisConnection<String, String>` / `StatefulRedisClusterConnection<String, String>` | runs the scripts on it and never closes it; requires `wait` to resolve to 0, since `WAIT` must not block a shared connection |
-| nothing | creates a client from `options.uri` (`options.cluster=true` for Redis Cluster) and closes it |
+| nothing | creates a client from `options.uri` (`options.cluster=true` for Redis Cluster; enables periodic and adaptive cluster topology refresh, and Linux `TCP_USER_TIMEOUT` with a 1s floor when epoll or io_uring is available) and closes it |
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -40,10 +40,20 @@ with a `RedisStoreException` whose cause is a `StoreTimeoutException`. A write t
 with `RedisStoreException`; its outcome is unknown, and acquire, renew and reserve may be retried (a lost range is a gap).
 
 `WAIT` counts the acknowledgements of the writes made on its own connection, so each script and its `WAIT` run on one
-connection: in a Redis Cluster, the connection to the node serving the keys. That connection does not follow `MOVED`
-redirects: while slots move, a call may fail and the caller retries it (with `wait` resolving to 0 the cluster connection
-routes and redirects as usual). A retried acquire that finds its own lease writes the slot row again, so its `WAIT`
-covers the lease it hands out.
+connection: in a Redis Cluster, the connection to the node serving the keys. With `wait > 0`, `LettuceRedisScripts`
+follows `MOVED` and `ASK` redirects (up to 2 per call): `MOVED` refreshes the cluster topology
+(`RedisClusterClient::refreshPartitions`) and runs on the target node; `ASK` sends `ASKING` followed by the script on
+the target node, with the script and its `WAIT` still sharing that node's connection (`READONLY` replies and connection
+failures also trigger a topology refresh; with `wait` resolving to 0 the cluster connection routes and redirects as
+usual). A retried acquire that finds its own lease writes the slot row again, so its `WAIT` covers the lease it hands
+out.
+
+Store-managed standalone and Sentinel connections (opened from a `RedisClient` or `options.uri`) are wrapped in
+`LettuceRedisScripts.ManagedConnection`: they close and lazily replace the pinned connection on `READONLY` replies,
+connection failures (`RedisConnectionException` / `IOException`), and 3 consecutive command timeouts (reset on any
+successful call or non-`READONLY` server reply) so Lettuce re-resolves the endpoint or queries Sentinel for the new
+primary. Closing a replaced connection immediately marks it closed and disables its watchdog, preserving
+`ConnectionWatch` semantics for any in-flight `WAIT`.
 
 When the connection is lost after the script ran and before `WAIT` is answered, the call fails with
 `RedisStoreException`. Lettuce reconnects and sends the `WAIT` again, but the answer there does not vouch for the write,
@@ -51,14 +61,15 @@ and it does not count: after a failover it comes from another server, which may 
 7.2 the same primary answers at once too, as the new connection wrote nothing (before 7.2 it still waits for the write). A
 `RedisScripts` of the application must keep to the same rule. A
 connection lost before the script was answered, such as an idle one that something in between dropped, normally does not
-fail the call: Lettuce sends the script again, and its `WAIT` follows on that new connection. The connections of a
-Lettuce `MultiDbClient` move to another database without telling, so a store does not open on one unless `wait` resolves
-to 0.
+fail the call: Lettuce sends the script again, and its `WAIT` follows on that new connection. The connections of a Lettuce `MultiDbClient` or a direct `StatefulRedisMasterReplicaConnection` move to another node
+without telling, so a store does not open on one unless `wait` resolves to 0.
 
-The Spring Data adapter keeps to the rule on Lettuce connections; there a connection lost at any time during the call
-fails it. Where such a connection may change to another one without telling (a master/replica connection of a factory
-other than `LettuceConnectionFactory`, or of a Sentinel factory with a `ReadFrom`), it refuses to `WAIT`: give the store
-a `RedisClient`, or set `wait: off`.
+The Spring Data adapter keeps to the rule on Lettuce connections (including `LettuceConnectionFactory` with
+`RedisStaticMasterReplicaConfiguration`, where its client watches every connection); there a connection lost at any time
+during the call fails it. Where such a connection may change to another one without telling (a master/replica connection
+of a factory other than `LettuceConnectionFactory`, or of a Sentinel factory with a `ReadFrom`), or on a Spring Data
+Redis Cluster connection (where the node connection that ran the script is not reachable for `WAIT`), it refuses to
+`WAIT`: give the store a Lettuce `RedisClient` / `RedisClusterClient`, or set `wait: off`.
 
 ## Keys
 

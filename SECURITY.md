@@ -4,7 +4,8 @@
 
 | Version | Spring Boot | Supported                         |
 |---------|-------------|-----------------------------------|
-| 4.x     | 4.x         | Yes, fixes go to the latest minor |
+| 5.x     | 4.2.1+ (5.0.0–5.1.1: 4.1.2+) | Yes, active support on `main` (fixes go to the latest minor) |
+| 4.x     | 4.x         | Maintenance: bug and security fixes only on the `4.x` branch |
 | 3.x     | 4.x         | Security and critical fixes only, as 3.4.x patch releases from the `3.x` branch |
 | 2.x     | 3.x         | Critical fixes only               |
 | 1.x     | 2.x         | No                                |
@@ -19,10 +20,11 @@ Report it privately instead:
 - by email to ahoowang@qq.com with the subject `[CosId Security]`.
 
 Include the affected version and module, the configuration involved, and steps or code to reproduce.
-Areas that are security sensitive in CosId include the `cosid-proxy-server` HTTP API and its authentication,
-and anything that can make two instances hand out the same ID (machine ID leases, clock handling, segment
-distribution). See [Deployment Security](https://cosid.ahoo.me/guide/backends/proxy.html#deployment-security) for how to run the
-proxy server safely.
+Areas that are security sensitive in CosId include the `cosid-server` HTTP API and its authentication (and
+`cosid-proxy-server` on 4.x), and anything that can make two instances hand out the same ID (machine slot leases,
+clock handling, segment range reservation). See
+[cosid-server Authentication](https://cosid.ahoo.me/guide/server.html#authentication) for how to run `cosid-server`
+safely.
 
 ## What happens next
 
